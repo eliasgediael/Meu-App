@@ -1,6 +1,6 @@
-// HYROX do relógio (03/12/2026): o módulo HYROX do app FORZA RUN no Garmin manda um resultado "hyrox" com os
-// trechos (corrida/cardio). O app grava cada trecho como atividade livre ("Corrida 1", "Cardio 1"), confirma com
-// "ack" e não duplica quando o relógio reenvia.
+// HYROX do relógio (03/12/2026): o app HYROX separado no Garmin manda um resultado "hyrox" com os trechos
+// (corrida/cardio). O app grava cada trecho como atividade livre ("Corrida 1", "Cardio 1"), confirma com "ack"
+// para o app HYROX (não para o FORZA RUN) e não duplica quando o relógio reenvia.
 const { carregarApp, espera, ok, semErro } = require('../harness/carregar.js');
 const Contrato = require('../../src/relogio/garmin-contrato.js');
 
@@ -13,7 +13,7 @@ const ponte = {
     disponivel: () => true,
     estado: async () => ({ relogios: [{ id: 'x', nome: 'Relógio', modelo: 'Forerunner® 55', status: 'conectado' }] }),
     escolher: async () => ({}),
-    enviar: async (m) => { enviados.push(JSON.parse(JSON.stringify(m))); return { enviados: 1, resultados: [] }; },
+    enviar: async (m, app) => { enviados.push({ ...JSON.parse(JSON.stringify(m)), _app: app || 'forza' }); return { enviados: 1, resultados: [] }; },
     ouvir: (cb) => { aoReceber = cb; },
   },
 };
@@ -48,7 +48,7 @@ const resultado = {
   const corridasAntes = Object.keys(S.corridaProgress || {}).length;
 
   enviados.length = 0;
-  aoReceber({ dados: { t: 'r', r: resultado } });
+  aoReceber({ dados: { t: 'r', r: resultado }, app: 'hyrox' });
   await espera(400);
   const hx = T.atividadesLivres().filter(a => a.hyrox && a.hyrox.id === 'hyrox_garmin_hyrox_1791200000');
   ok(hx.length === 4, 'quatro atividades livres gravadas (' + hx.length + ')');
@@ -61,14 +61,22 @@ const resultado = {
   const lista = T.listarAtividades().filter(a => a.hyrox);
   ok(lista.length === 4 && lista[0].titulo === 'Cardio 2', 'aparecem no histórico, mais recente primeiro');
   const ack = enviados.find(m => m.t === 'ack');
-  ok(ack && ack.ids[0] === resultado.resultId, 'confirma ao relógio depois de gravar');
+  ok(ack && ack.ids[0] === resultado.resultId && ack._app === 'hyrox', 'confirma ao app HYROX depois de gravar');
+  ok(!enviados.some(m => m.t === 'w'), 'não manda lista de treinos para o app HYROX');
 
   // Reenvio do relógio (sem ack recebido): não duplica, confirma de novo.
   enviados.length = 0;
-  aoReceber({ dados: { t: 'r', r: resultado } });
+  aoReceber({ dados: { t: 'r', r: resultado }, app: 'hyrox' });
   await espera(400);
   ok(T.atividadesLivres().filter(a => a.hyrox).length === 4 && S.equipamentos.tenis[0].km === 102, 'reenvio não duplica');
-  ok(enviados.some(m => m.t === 'ack'), 'reenvio também recebe ack');
+  ok(enviados.some(m => m.t === 'ack' && m._app === 'hyrox'), 'reenvio também recebe ack');
+
+  // Mensagem do app HYROX que não é treino HYROX: ignorada, sem ack.
+  enviados.length = 0;
+  aoReceber({ dados: { t: 'pedir' }, app: 'hyrox' });
+  aoReceber({ dados: { t: 'r', r: { resultId: 'x_1', workoutId: 'Seg 05/10', distanceMeters: 5000, durationSec: 1500 } }, app: 'hyrox' });
+  await espera(400);
+  ok(enviados.length === 0, 'app HYROX não pede treinos nem grava corrida comum');
 
   // Excluir uma corrida do HYROX devolve os km do tênis.
   await T.excluirAtividadeLivre(c1.id);

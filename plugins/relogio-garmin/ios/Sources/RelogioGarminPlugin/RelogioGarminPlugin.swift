@@ -24,6 +24,9 @@ public class RelogioGarminPlugin: CAPPlugin, CAPBridgedPlugin, IQUIOverrideDeleg
 
     /// Id do app no manifest.xml do projeto Connect IQ (ad7a412961d14e91bcff3e12b826d604).
     private static let appUUID = UUID(uuidString: "ad7a4129-61d1-4e91-bcff-3e12b826d604")!
+    /// App HYROX separado no relógio (hyrox-app/manifest.xml, e78ccd80c39642308611d9745066163c): só manda
+    /// resultados de treino HYROX e recebe o "ack". Os treinos do plano continuam indo só para o app FORZA RUN.
+    private static let hyroxUUID = UUID(uuidString: "e78ccd80-c396-4230-8611-d9745066163c")!
     /// Precisa ser igual ao CFBundleURLSchemes adicionado no Info.plist (workflow ios-build.yml).
     private static let urlScheme = "forzarun-ciq"
     private static let chaveAparelhos = "relogioGarmin.aparelhos"
@@ -68,6 +71,8 @@ public class RelogioGarminPlugin: CAPPlugin, CAPBridgedPlugin, IQUIOverrideDeleg
             call.reject("mensagem ausente")
             return
         }
+        // "app": "hyrox" manda para o app HYROX; sem ele (padrão), para o app FORZA RUN.
+        let destino = (call.options["app"] as? String) == "hyrox" ? Self.hyroxUUID : Self.appUUID
         DispatchQueue.main.async {
             let alvos = self.aparelhos.filter { ConnectIQ.sharedInstance().getDeviceStatus($0) == .connected }
             if alvos.isEmpty {
@@ -79,7 +84,7 @@ public class RelogioGarminPlugin: CAPPlugin, CAPBridgedPlugin, IQUIOverrideDeleg
             let grupo = DispatchGroup()
             for aparelho in alvos {
                 grupo.enter()
-                let app = IQApp(uuid: Self.appUUID, store: Self.appUUID, device: aparelho)
+                let app = IQApp(uuid: destino, store: destino, device: aparelho)
                 ConnectIQ.sharedInstance().sendMessage(mensagem, to: app, progress: nil) { resultado in
                     if resultado == .success { enviados += 1 }
                     resultados.append(["relogio": aparelho.friendlyName ?? "", "resultado": NSStringFromSendMessageResult(resultado) ?? ""])
@@ -122,7 +127,8 @@ public class RelogioGarminPlugin: CAPPlugin, CAPBridgedPlugin, IQUIOverrideDeleg
     }
 
     public func receivedMessage(_ message: Any!, from app: IQApp!) {
-        var dados: JSObject = ["relogio": app?.device?.friendlyName ?? ""]
+        var dados: JSObject = ["relogio": app?.device?.friendlyName ?? "",
+                               "app": app?.uuid == Self.hyroxUUID ? "hyrox" : "forza"]
         if let dic = message as? [String: Any] {
             dados["dados"] = JSTypes.coerceDictionaryToJSObject(dic as NSDictionary) ?? [:]
         } else {
@@ -142,8 +148,10 @@ public class RelogioGarminPlugin: CAPPlugin, CAPBridgedPlugin, IQUIOverrideDeleg
     }
 
     private func registrarMensagens(_ aparelho: IQDevice) {
-        let app = IQApp(uuid: Self.appUUID, store: Self.appUUID, device: aparelho)
-        ConnectIQ.sharedInstance().register(forAppMessages: app, delegate: self)
+        for id in [Self.appUUID, Self.hyroxUUID] {
+            let app = IQApp(uuid: id, store: id, device: aparelho)
+            ConnectIQ.sharedInstance().register(forAppMessages: app, delegate: self)
+        }
     }
 
     private func resumo() -> JSObject {

@@ -6574,7 +6574,7 @@ function relogioIniciar(){
   _relogioOuvindo = true;
   R.ouvir(ev=>{
     // Uma mensagem por vez, e só depois do init (os treinos e o progresso precisam estar carregados).
-    _relogioFila = _relogioFila.then(()=>relogioReceber(ev && ev.dados)).catch(e=>console.warn('[relogio]', e));
+    _relogioFila = _relogioFila.then(()=>relogioReceber(ev && ev.dados, ev && ev.app)).catch(e=>console.warn('[relogio]', e));
   }, est=>{
     // O Bluetooth oscila (conectado/fora de alcance várias vezes seguidas): só age quando o estado muda de
     // verdade, agrupa as mudanças em 1,5 s e não força reenvio mais de uma vez por minuto.
@@ -6667,10 +6667,18 @@ async function relogioEnviarTreinosInterno(op){
     corridas:itens.filter(w=>!w.y).length, forca:itens.filter(w=>w.y==='f').length }));
   return r;
 }
-async function relogioReceber(d){
+async function relogioReceber(d, app){
   const R = relogioApi();
   if(!R || !d || typeof d!=='object') return;
   if(_primeiroInit) await _primeiroInit;
+  // App HYROX separado no relógio: só manda treinos HYROX; o "ack" volta para ele.
+  if(app==='hyrox'){
+    if(d.t==='r' && d.r && d.r.kind==='hyrox' && await relogioImportarHyrox(d.r)){
+      try{ lsSet(RELOGIO_RECEBIDO_KEY, JSON.stringify({ em:Date.now(), forca:false, titulo:'HYROX' })); }catch(e){}
+      await R.enviar(R.mensagemAck([String(d.r.resultId)]), 'hyrox');
+    }
+    return;
+  }
   // "Sincronizar agora" no relógio: reenvia a lista de treinos na hora.
   if(d.t==='pedir'){ await relogioEnviarTreinos({ forcar:true }); return; }
   if(d.t==='r'){
