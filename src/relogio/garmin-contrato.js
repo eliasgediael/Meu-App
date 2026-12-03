@@ -244,6 +244,22 @@ function registroDoResultado(r) {
 // { kind:'hyrox', resultId, startedAt (s), durationSec, distanceMeters, segments:[[tipo 'r'|'c', seg, metros, fcMédia], ...] }
 // -> { hyroxId, resultId, inicio, fim, seg, km, trechos:[{ ordem, tipo 'corrida'|'cardio', nome, seg, km, paceSeg, fcMedia, inicio, fim }] }
 // Horário de cada trecho: início do treino + soma dos trechos anteriores (aproximado: não conta pausas).
+// Trajeto de uma corrida do HYROX: [lat0, lon0, dLat1, dLon1, ...] em graus * 100000 (o relógio manda as
+// diferenças para a mensagem ficar curta). Volta [[lat, lon], ...] ou null se faltar ponto ou vier lixo.
+function trilhaHyrox(v) {
+  if (!Array.isArray(v) || v.length < 4 || v.length % 2) return null;
+  const out = [];
+  let lat = 0, lon = 0;
+  for (let i = 0; i < v.length; i += 2) {
+    const a = Number(v[i]), b = Number(v[i + 1]);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+    lat = i ? lat + a : a; lon = i ? lon + b : b;
+    if (Math.abs(lat) > 9000000 || Math.abs(lon) > 18000000) return null;
+    out.push([lat / 100000, lon / 100000]);
+  }
+  return out;
+}
+
 function registroHyroxDoResultado(r) {
   if (!r || typeof r !== 'object' || r.kind !== 'hyrox' || !r.resultId) return null;
   const segs = (Array.isArray(r.segments) ? r.segments : []).filter((x) => Array.isArray(x) && (x[0] === 'r' || x[0] === 'c'));
@@ -261,7 +277,8 @@ function registroHyroxDoResultado(r) {
     return { ordem: i + 1, tipo: corrida ? 'corrida' : 'cardio',
       nome: corrida ? 'Corrida ' + (++nCorrida) : 'Cardio ' + (++nCardio),
       seg, km, paceSeg: km > 0 ? seg / km : null, fcMedia: fc,
-      inicio: ini, fim: ini != null ? ini + seg * 1000 : null };
+      inicio: ini, fim: ini != null ? ini + seg * 1000 : null,
+      trilha: corrida ? trilhaHyrox(x[4]) : null };
   });
   return {
     hyroxId: 'hyrox_garmin_' + String(r.resultId).replace(/[^A-Za-z0-9_-]/g, '_'),
@@ -325,6 +342,6 @@ module.exports = {
   MAX_TREINOS, MAX_ETAPAS, faixaRitmo, dataDoDia, tipoDaEtapa, etapaCompacta, treinoCompacto,
   treinosParaRelogio, mensagemTreinos, mensagensTreinos, mensagemAck, registroDoResultado, MAX_BYTES,
   MAX_EXERCICIOS, MAX_SERIES, descansoSeg, forcaCompacta, registroForcaDoResultado,
-  registroHyroxDoResultado,
+  registroHyroxDoResultado, trilhaHyrox,
   MAX_PONTOS_ROTA, MAX_BYTES_ROTA, rotaCompacta, mensagemRemoverRota,
 };

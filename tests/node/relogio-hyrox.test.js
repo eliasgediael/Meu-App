@@ -38,6 +38,12 @@ const resultado = {
   ok(Contrato.registroDoResultado(resultado) === null, 'HYROX não vira corrida comum');
   ok(Contrato.registroHyroxDoResultado({ ...resultado, segments: [] }) === null, 'sem trechos: inválido');
   ok(Contrato.registroHyroxDoResultado({ ...resultado, kind: 'strength' }) === null, 'outro tipo: não é HYROX');
+  const comRota = Contrato.registroHyroxDoResultado({ ...resultado, segments: [['r', 280, 1000, 158, [-2358740, -4665760, 10, -5, 12, -4]], ['c', 100, 0, 150, [1, 2, 3, 4]]] });
+  const tri = comRota.trechos[0].trilha;
+  ok(tri && tri.length === 3 && tri[0][0] === -23.5874 && Math.abs(tri[2][0] - -23.58718) < 1e-9 && Math.abs(tri[2][1] - -46.65769) < 1e-9, 'trajeto da corrida decodificado (diferenças)');
+  ok(comRota.trechos[1].trilha === null, 'cardio nunca tem trajeto');
+  ok(Contrato.trilhaHyrox([1, 2, 3]) === null && Contrato.trilhaHyrox(['x', 1, 2, 3]) === null && Contrato.trilhaHyrox([99999999, 0, 0, 0]) === null, 'trajeto inválido ignorado');
+  ok(reg.trechos[0].trilha === null, 'sem trajeto: null');
 
   // Dentro do app.
   const T = await carregarApp(['state', 'atividadesLivres', 'listarAtividades', 'nomeAtividadeLivre', 'excluirAtividadeLivre'],

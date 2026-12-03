@@ -6423,6 +6423,7 @@ function escolherAtividadeLivre(){
 }
 async function abrirResumoAtividade(id){
   const a = atividadesLivres().find(x=>x.id===id);
+  if(a && a.hyrox && a.hyrox.id){ abrirResumoHyrox(a); return; }
   const rec = a && a.gpsRunId ? await gpsDbGet(a.gpsRunId) : null;
   // Sem a gravação neste aparelho o resumo não abre (e é nele que fica "Excluir"): oferece excluir aqui.
   if(!rec){
@@ -6750,6 +6751,7 @@ async function relogioImportarHyrox(r){
     await registrarAtividadeLivre({ id:ids[i], tipo:t.tipo, origem:'garmin', titulo:t.nome,
       data:vdotISODate(new Date(t.inicio || fim)), inicio:t.inicio, fim,
       distKm:t.km, tempoSeg:t.seg, paceSeg:t.paceSeg, fcMedia:t.fcMedia, shoeCredit,
+      ...(t.trilha ? { trilha:t.trilha } : {}),
       hyrox:{ id:reg.hyroxId, ordem:t.ordem, total:reg.trechos.length } });
   }
   if(tenis) saveEquipamentos();
@@ -10715,6 +10717,151 @@ async function abrirSeletorArtes(titulo, artesBase, info){
   await gerar();
   montar();
 }
+/* ---------- HYROX do relógio: resumo agrupado e artes de compartilhar ----------
+   Os trechos de um treino HYROX (atividades livres com o mesmo hyrox.id) viram um treino só para compartilhar.
+   Artes 1-4 são PNG transparente (texto claro ou escuro); "Mapa" tem fundo de rua e sai uma por corrida com
+   trajeto. O trajeto vem do app HYROX do relógio (pontos a cada 5 s ou mais). */
+function hyroxTrechos(hyroxId){
+  return atividadesLivres().filter(a=>a.hyrox && a.hyrox.id===hyroxId).sort((a,b)=>a.hyrox.ordem-b.hyrox.ordem);
+}
+// [[lat, lon], ...] -> pontos no formato das artes de corrida ({ lat, lng, distKm }).
+function hyroxTrilhaArte(t){
+  if(!Array.isArray(t) || t.length<2) return [];
+  let d = 0;
+  return t.map((p,i)=>{ if(i) d += haversineKm(t[i-1][0], t[i-1][1], p[0], p[1]); return { lat:p[0], lng:p[1], distKm:d }; });
+}
+function hyroxResumo(hyroxId){
+  const tr = hyroxTrechos(hyroxId);
+  const seg = tr.reduce((s,a)=>s+(a.tempoSeg||0),0), km = tr.reduce((s,a)=>s+(a.distKm||0),0);
+  const segCorrida = tr.filter(a=>a.tipo==='corrida').reduce((s,a)=>s+(a.tempoSeg||0),0);
+  return { tr, seg, km, segCorrida, segCardio:seg-segCorrida, data:tr[0] ? tr[0].data : todayISO() };
+}
+function artesHyrox(hyroxId){
+  return (op)=>{
+    const R = hyroxResumo(hyroxId), tr = R.tr;
+    if(!tr.length) return [];
+    const corrida = (a)=>a.tipo==='corrida';
+    const corDe = (a)=>corrida(a) ? ARTE_LARANJA : '#FF9A73';
+    const meio = (a)=>corrida(a) ? (a.distKm ? fmtKmMedido(a.distKm)+' km' : '') : (a.fcMedia ? 'FC '+a.fcMedia : '');
+    const sub = `${tr.length} trecho${tr.length===1?'':'s'}${R.km>0 ? ' · '+fmtKmMedido(R.km)+' km de corrida' : ''}`;
+    const dt = arteDataLonga(R.data);
+    const tituloHyrox = (c, cx, y, tam)=>{
+      c.font = `700 ${tam}px ${ARTE_FONT}`; c.textAlign = 'left'; c.fillStyle = ARTE_TINTA;
+      const esp = tam*0.4, larg = [...'HYROX'].reduce((t,ch)=>t + c.measureText(ch).width + esp, -esp);
+      let x = cx - larg/2; [...'HYROX'].forEach(ch=>{ c.fillText(ch, x, y); x += c.measureText(ch).width + esp; });
+    };
+    const faixa = (c, x, y, w, h)=>{ tr.forEach(a=>{ const ww = w*(a.tempoSeg||0)/Math.max(1,R.seg); c.fillStyle = corDe(a); c.beginPath(); c.roundRect(x+3, y, Math.max(4, ww-6), h, h/2); c.fill(); x += ww; }); };
+    const lista = (c, x0, x1, y, passo, tam, maxLinhas)=>{
+      tr.slice(0, maxLinhas).forEach(a=>{
+        c.fillStyle = corDe(a); c.beginPath(); c.arc(x0 + tam*0.25, y - tam*0.33, tam*0.25, 0, Math.PI*2); c.fill();
+        arteTx(c, a.titulo || nomeAtividadeLivre(a), x0 + tam*0.9, y, 700, tam);
+        arteTx(c, meio(a), x0 + (x1-x0)*0.58, y, 400, tam, 'center', arteTinta2());
+        arteTx(c, formatClock(a.tempoSeg||0), x1, y, 700, tam, 'right');
+        y += passo;
+      });
+      return y;
+    };
+    const nova = (nome, fn)=>({ nome, gerar: async (formato)=>{ const cv = arteCanvas(formato); const c = cv.getContext('2d'); await fn(c, cv.width, cv.height, cv.height>cv.width); return cv; } });
+    const A = [];
+    A.push(nova('Lista', async (c, W, H, story)=>{
+      const z = story ? 1 : 0.72, n = story ? 10 : 8;
+      const topo = story ? Math.max(230, (H - (560 + Math.min(n, tr.length)*104 + 260))/2) : 90;
+      tituloHyrox(c, W/2, topo, 64*z);
+      arteTx(c, formatClock(R.seg), W/2, topo + 230*z, 900, 200*z, 'center');
+      arteTx(c, sub, W/2, topo + 320*z, 400, 50*z, 'center', arteTinta2());
+      faixa(c, 140, topo + 380*z, W-280, 34*z);
+      const fim = lista(c, 160, W-160, topo + (story ? 540 : 470)*z, 104*z, 50*z, n);
+      await arteDesenhaMarca(c, W/2, Math.min(H - 150*z, fim + 40*z), 120*z, 'center');
+    }));
+    A.push(nova('Anel', async (c, W, H, story)=>{
+      const z = story ? 1 : 0.7, cx = W/2, cy = story ? 780 : 430, r = 330*z;
+      let a0 = -Math.PI/2;
+      c.lineWidth = 60*z; c.lineCap = 'butt';
+      tr.forEach(a=>{ const a1 = a0 + 2*Math.PI*(a.tempoSeg||0)/Math.max(1,R.seg); c.strokeStyle = corDe(a); c.beginPath(); c.arc(cx, cy, r, a0+0.025, Math.max(a0+0.03, a1-0.025)); c.stroke(); a0 = a1; });
+      tituloHyrox(c, cx, cy - 70*z, 56*z);
+      arteTx(c, formatClock(R.seg), cx, cy + 75*z, 900, 150*z, 'center');
+      const ly = cy + r + 140*z;
+      [[W*0.3, 'Corrida', R.segCorrida, ARTE_LARANJA], [W*0.7, 'Cardio', R.segCardio, '#FF9A73']].forEach(([x, k, v, cor])=>{
+        c.fillStyle = cor; c.beginPath(); c.arc(x - 95*z, ly - 15*z, 13*z, 0, Math.PI*2); c.fill();
+        arteTx(c, k, x - 70*z, ly, 400, 46*z, 'left', arteTinta2());
+        arteTx(c, formatClock(v), x, ly + 100*z, 900, 90*z, 'center');
+      });
+      if(R.km>0) arteTx(c, fmtKmMedido(R.km)+' km de corrida', cx, ly + 200*z, 700, 52*z, 'center');
+      await arteDesenhaMarca(c, cx, story ? H - 330 : H - 150, story ? 150 : 100, 'center');
+    }));
+    A.push(nova('Recibo', async (c, W, H, story)=>{
+      const n = Math.min(tr.length, story ? 12 : 8), z = story ? 1 : 0.62;
+      const bw = 655*z, linha = 70*z, bh = (420 + n*70 + 150)*z, dente = 39*z, x = (W-bw)/2, y = (H - bh - dente)/2;
+      c.strokeStyle = ARTE_TINTA; c.lineWidth = 4; c.lineJoin = 'miter';
+      c.beginPath(); c.moveTo(x, y + bh); c.lineTo(x, y); c.lineTo(x + bw, y); c.lineTo(x + bw, y + bh);
+      for(let i=0;i<12;i++){ c.lineTo(x + bw - (i+0.5)*bw/12, y + bh + dente); c.lineTo(x + bw - (i+1)*bw/12, y + bh); }
+      c.stroke();
+      await arteDesenhaMarca(c, W/2, y + 40*z, 120*z, 'center');
+      tituloHyrox(c, W/2, y + 230*z, 44*z);
+      arteTx(c, dt.dia+', '+dt.data, W/2, y + 300*z, 400, 36*z, 'center', arteTinta2());
+      let ly = y + 400*z;
+      tr.slice(0, n).forEach(a=>{ arteTx(c, a.titulo || nomeAtividadeLivre(a), x + 50*z, ly, 400, 40*z); arteTx(c, formatClock(a.tempoSeg||0), x + bw - 50*z, ly, 700, 40*z, 'right'); ly += linha; });
+      c.fillStyle = ARTE_TINTA; c.fillRect(x + 50*z, ly - 25*z, bw - 100*z, 3);
+      arteTx(c, 'TOTAL', x + 50*z, ly + 50*z, 700, 46*z); arteTx(c, formatClock(R.seg), x + bw - 50*z, ly + 55*z, 900, 56*z, 'right');
+    }));
+    const comRota = tr.filter(a=>corrida(a) && Array.isArray(a.trilha) && a.trilha.length>=2)
+      .map(a=>({ a, track:arteTrilhaPrivada(hyroxTrilhaArte(a.trilha), op && op.ocultarInicioFim) })).filter(x=>x.track.length>=2);
+    if(comRota.length) A.push(nova('Trajetos', async (c, W, H, story)=>{
+      const z = story ? 1 : 0.62, cols = comRota.length===1 ? 1 : 2, linhas = Math.ceil(Math.min(comRota.length, 6)/cols);
+      await arteDesenhaMarca(c, 80, story ? 90 : 50, story ? 110 : 80);
+      tituloHyrox(c, W/2, story ? 330 : 200, 56*z);
+      const topo = story ? 420 : 250, alt = (story ? 1180 : 700)/linhas, larg = (W - 160)/cols;
+      comRota.slice(0, 6).forEach(({ a, track }, i)=>{
+        const bx = 80 + (i%cols)*larg, by = topo + Math.floor(i/cols)*alt;
+        const box = { x:bx + larg*0.15, y:by + 10, w:larg*0.7, h:alt - 150*z };
+        c.strokeStyle = ARTE_TINTA; arteDesenhaTrilha(c, arteProjecaoTrilha(track, box), ARTE_TINTA, 9*z);
+        arteTx(c, a.titulo || nomeAtividadeLivre(a), bx + larg/2, by + alt - 85*z, 700, 42*z, 'center');
+        arteTx(c, [meio(a), formatClock(a.tempoSeg||0)].filter(Boolean).join(' · '), bx + larg/2, by + alt - 35*z, 400, 38*z, 'center', arteTinta2());
+      });
+      arteTx(c, formatClock(R.seg)+' total', W/2, H - (story ? 150 : 60), 900, 90*z, 'center');
+    }));
+    // Mapa: uma arte por corrida com trajeto (escolhe qual compartilhar na grade). Fundo de rua, texto sempre claro.
+    if(!(op && op.tinta==='escuro')) comRota.forEach(({ a, track })=>A.push({ nome:'Mapa '+(a.titulo||''), gerar: async (formato)=>{
+      const W = 1080, H = formato==='quadrado' ? 1080 : 1920;
+      const m = await arteMapaRua(track, W, H); if(!m) return null;
+      const c = m.cv.getContext('2d');
+      arteDesenhaTrilha(c, m.pts, ARTE_LARANJA, 12, 'rgba(255,255,255,0.95)');
+      const gh = H>W ? 620 : 470, g = c.createLinearGradient(0, H-gh, 0, H);
+      g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(0.45, 'rgba(0,0,0,0.72)'); g.addColorStop(1, 'rgba(0,0,0,0.9)');
+      c.fillStyle = g; c.fillRect(0, H-gh, W, gh);
+      arteLogo(c, 80, H - 270, 44);
+      arteTexto(c, 'HYROX · '+(a.titulo||''), W - 80, H - 270, 700, 40, '#FFFFFF', 'right');
+      const dados = [['Distância', a.distKm ? fmtKmMedido(a.distKm)+' km' : '—'], ['Ritmo', a.paceSeg ? formatPace(a.paceSeg)+' /km' : '—'], ['Tempo', formatClock(a.tempoSeg||0)]];
+      const colW = (W - 160)/3;
+      dados.forEach(([k, v], i)=>{ const x = 80 + i*colW;
+        if(i){ c.fillStyle = 'rgba(255,255,255,0.45)'; c.fillRect(x - 24, H - 200, 2, 120); }
+        arteTexto(c, k, x, H - 170, 500, 32, 'rgba(255,255,255,0.85)', 'left'); arteTexto(c, v, x, H - 100, 800, 58, '#FFFFFF', 'left'); });
+      arteTexto(c, '© OpenStreetMap', W - 24, H - 22, 500, 20, 'rgba(255,255,255,0.7)', 'right');
+      return m.cv; } }));
+    return A;
+  };
+}
+function compartilharHyrox(hyroxId){ return abrirSeletorArtes('Compartilhar HYROX', artesHyrox(hyroxId), null); }
+// Tocar num trecho HYROX abre o treino inteiro: trechos, Compartilhar e excluir o trecho tocado.
+function abrirResumoHyrox(a){
+  const R = hyroxResumo(a.hyrox.id);
+  const dt = arteDataLonga(R.data);
+  openSheet(`
+    <div class="sheet-title">HYROX</div>
+    <div class="sheet-sub">${dt.dia}, ${dt.data} · ${formatClock(R.seg)}${R.km>0 ? ' · '+fmtKmMedido(R.km)+' km de corrida' : ''}</div>
+    <div class="ds-list" style="margin:10px 0 14px;">${R.tr.map(t=>`<div class="ds-row"><span class="nm">${escapeHtmlHyrox(t.titulo || nomeAtividadeLivre(t))}<small>${t.tipo==='corrida' ? (t.distKm ? fmtKmMedido(t.distKm)+' km' : '') + (t.paceSeg ? ' · '+formatPace(t.paceSeg)+'/km' : '') : (t.fcMedia ? 'FC média '+t.fcMedia : 'Cardio')}</small></span><span class="aside">${formatClock(t.tempoSeg||0)}</span></div>`).join('')}</div>
+    <button class="btn-primary" data-hyroxshare style="width:100%;">${ICONS.share} Compartilhar</button>
+    <button class="btn-ghost" data-hyroxdel style="width:100%;margin-top:8px;">Excluir ${escapeHtmlHyrox(a.titulo || nomeAtividadeLivre(a))}</button>`, (sh)=>{
+    sh.querySelector('[data-hyroxshare]').onclick = ()=>{ closeSheet(); compartilharHyrox(a.hyrox.id); };
+    sh.querySelector('[data-hyroxdel]').onclick = async ()=>{
+      closeSheet();
+      if(await confirmarApp({ titulo:'Excluir trecho', texto:`Excluir "${a.titulo || nomeAtividadeLivre(a)}" deste HYROX? Os outros trechos continuam.`, ok:'Excluir', perigo:true })){
+        await excluirAtividadeLivre(a.id); render(); showToast('Trecho excluído');
+      }
+    };
+  });
+}
+function escapeHtmlHyrox(s){ return String(s==null?'':s).replace(/[&<>"']/g, ch=>({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[ch])); }
 // Musculação: a partir de um registro normalizado (resumo pós-treino ou histórico).
 function compartilharResumoTreino(sessao){
   const min = Math.max(1, Math.round((sessao.duracaoSeg||0)/60)), nEx = sessao.exercicios.length;
