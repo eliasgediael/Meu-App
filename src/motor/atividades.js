@@ -10,7 +10,9 @@
 // "atividades". Assim versões antigas do app e a nuvem continuam funcionando sem migração destrutiva.
 
 const ATIVIDADES_VERSAO = 1;
-const TIPOS_ATIVIDADE_LIVRE = { corrida:'Corrida livre', caminhada:'Caminhada', esteira:'Esteira' };
+const TIPOS_ATIVIDADE_LIVRE = { corrida:'Corrida livre', caminhada:'Caminhada', esteira:'Esteira', cardio:'Cardio' };
+// Nome exibido de uma atividade livre: título próprio (ex.: trechos do HYROX, "Corrida 2") ou o nome do tipo.
+function nomeAtividadeLivre(a){ return (a && a.titulo) || TIPOS_ATIVIDADE_LIVRE[a && a.tipo] || 'Atividade'; }
 
 async function saveAtividades(){ try{ await window.storage.set('atividades', JSON.stringify(state.atividadesLivres || []), false); }catch(e){} }
 async function carregarAtividades(){
@@ -82,7 +84,7 @@ async function excluirAtividadeLivre(id){
 }
 
 Object.assign(globalThis, {
-  ATIVIDADES_VERSAO, TIPOS_ATIVIDADE_LIVRE, saveAtividades, carregarAtividades, atividadesLivres, progressoTemRegistro,
+  ATIVIDADES_VERSAO, TIPOS_ATIVIDADE_LIVRE, nomeAtividadeLivre, saveAtividades, carregarAtividades, atividadesLivres, progressoTemRegistro,
   listarAtividades, atividadesDoDia, atividadesLivresDoDia, conclusaoCorrida, registrarAtividadeLivre, excluirAtividadeLivre,
 });
 

@@ -217,7 +217,7 @@ function mensagemAck(ids) { return { t: 'ack', ids }; }
 
 // Resultado vindo do relógio -> dados para gravar como corrida do app. null se inválido.
 function registroDoResultado(r) {
-  if (!r || typeof r !== 'object' || !r.resultId || !r.workoutId || r.kind === 'strength') return null;
+  if (!r || typeof r !== 'object' || !r.resultId || !r.workoutId || r.kind === 'strength' || r.kind === 'hyrox') return null;
   const seg = Math.max(0, Math.round(Number(r.durationSec) || 0));
   const km = Math.max(0, Math.round(Number(r.distanceMeters) || 0)) / 1000;
   if (seg <= 0) return null;
@@ -235,6 +235,39 @@ function registroDoResultado(r) {
     day: r.workoutId === 'free' ? null : String(r.workoutId),
     inicio, fim: inicio != null ? inicio + seg * 1000 : null,
     km, seg, fcMedia: r.avgHeartRate > 0 ? Math.round(r.avgHeartRate) : null, etapas,
+  };
+}
+
+// ---------- HYROX ----------
+// Treino HYROX do relógio (módulo HYROX): trechos alternados de corrida e cardio, cada um já salvo como
+// atividade própria no Garmin Connect. Resultado:
+// { kind:'hyrox', resultId, startedAt (s), durationSec, distanceMeters, segments:[[tipo 'r'|'c', seg, metros, fcMédia], ...] }
+// -> { hyroxId, resultId, inicio, fim, seg, km, trechos:[{ ordem, tipo 'corrida'|'cardio', nome, seg, km, paceSeg, fcMedia, inicio, fim }] }
+// Horário de cada trecho: início do treino + soma dos trechos anteriores (aproximado: não conta pausas).
+function registroHyroxDoResultado(r) {
+  if (!r || typeof r !== 'object' || r.kind !== 'hyrox' || !r.resultId) return null;
+  const segs = (Array.isArray(r.segments) ? r.segments : []).filter((x) => Array.isArray(x) && (x[0] === 'r' || x[0] === 'c'));
+  if (!segs.length) return null;
+  const inicio = r.startedAt > 0 ? r.startedAt * 1000 : null;
+  let t = 0, nCorrida = 0, nCardio = 0, kmTotal = 0;
+  const trechos = segs.map((x, i) => {
+    const corrida = x[0] === 'r';
+    const seg = Math.max(0, Math.round(Number(x[1]) || 0));
+    const km = corrida ? Math.max(0, Math.round(Number(x[2]) || 0)) / 1000 : null;
+    const fc = Number(x[3]) > 0 ? Math.round(Number(x[3])) : null;
+    const ini = inicio != null ? inicio + t * 1000 : null;
+    t += seg;
+    if (km) kmTotal += km;
+    return { ordem: i + 1, tipo: corrida ? 'corrida' : 'cardio',
+      nome: corrida ? 'Corrida ' + (++nCorrida) : 'Cardio ' + (++nCardio),
+      seg, km, paceSeg: km > 0 ? seg / km : null, fcMedia: fc,
+      inicio: ini, fim: ini != null ? ini + seg * 1000 : null };
+  });
+  return {
+    hyroxId: 'hyrox_garmin_' + String(r.resultId).replace(/[^A-Za-z0-9_-]/g, '_'),
+    resultId: String(r.resultId),
+    inicio, fim: inicio != null ? inicio + t * 1000 : null,
+    seg: t, km: Math.round(kmTotal * 1000) / 1000, trechos,
   };
 }
 
@@ -292,5 +325,6 @@ module.exports = {
   MAX_TREINOS, MAX_ETAPAS, faixaRitmo, dataDoDia, tipoDaEtapa, etapaCompacta, treinoCompacto,
   treinosParaRelogio, mensagemTreinos, mensagensTreinos, mensagemAck, registroDoResultado, MAX_BYTES,
   MAX_EXERCICIOS, MAX_SERIES, descansoSeg, forcaCompacta, registroForcaDoResultado,
+  registroHyroxDoResultado,
   MAX_PONTOS_ROTA, MAX_BYTES_ROTA, rotaCompacta, mensagemRemoverRota,
 };

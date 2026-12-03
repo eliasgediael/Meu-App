@@ -1,0 +1,79 @@
+// HYROX do relógio (03/12/2026): o módulo HYROX do app FORZA RUN no Garmin manda um resultado "hyrox" com os
+// trechos (corrida/cardio). O app grava cada trecho como atividade livre ("Corrida 1", "Cardio 1"), confirma com
+// "ack" e não duplica quando o relógio reenvia.
+const { carregarApp, espera, ok, semErro } = require('../harness/carregar.js');
+const Contrato = require('../../src/relogio/garmin-contrato.js');
+
+const enviados = [];
+let aoReceber = null;
+const ponte = {
+  isNative: () => true,
+  relogio: {
+    ...Contrato,
+    disponivel: () => true,
+    estado: async () => ({ relogios: [{ id: 'x', nome: 'Relógio', modelo: 'Forerunner® 55', status: 'conectado' }] }),
+    escolher: async () => ({}),
+    enviar: async (m) => { enviados.push(JSON.parse(JSON.stringify(m))); return { enviados: 1, resultados: [] }; },
+    ouvir: (cb) => { aoReceber = cb; },
+  },
+};
+
+const resultado = {
+  schemaVersion: 2, kind: 'hyrox', resultId: 'hyrox_1791200000', workoutId: 'hyrox', source: 'garmin',
+  startedAt: 1791200000, title: 'HYROX', distanceMeters: 2010, durationSec: 860,
+  segments: [['r', 280, 1000, 158], ['c', 185, 0, 165], ['r', 292, 1010, 160], ['c', 103, 0, null]],
+};
+
+(async () => {
+  // Contrato (puro).
+  const reg = Contrato.registroHyroxDoResultado(resultado);
+  ok(reg && reg.hyroxId === 'hyrox_garmin_hyrox_1791200000' && reg.trechos.length === 4, 'resultado HYROX vira 4 trechos');
+  ok(reg.trechos.map(t => t.nome).join(',') === 'Corrida 1,Cardio 1,Corrida 2,Cardio 2', 'trechos numerados por tipo');
+  ok(reg.trechos[0].tipo === 'corrida' && reg.trechos[0].km === 1 && reg.trechos[0].paceSeg === 280 && reg.trechos[0].fcMedia === 158,
+    'corrida com km, ritmo e FC');
+  ok(reg.trechos[1].tipo === 'cardio' && reg.trechos[1].km === null && reg.trechos[1].paceSeg === null, 'cardio sem distância');
+  ok(reg.trechos[3].fcMedia === null, 'trecho sem FC fica null');
+  ok(reg.trechos[1].inicio === 1791200000000 + 280000 && reg.trechos[3].fim === 1791200000000 + 860000, 'horário de cada trecho em sequência');
+  ok(reg.seg === 860 && reg.km === 2.01, 'totais do treino');
+  ok(Contrato.registroDoResultado(resultado) === null, 'HYROX não vira corrida comum');
+  ok(Contrato.registroHyroxDoResultado({ ...resultado, segments: [] }) === null, 'sem trechos: inválido');
+  ok(Contrato.registroHyroxDoResultado({ ...resultado, kind: 'strength' }) === null, 'outro tipo: não é HYROX');
+
+  // Dentro do app.
+  const T = await carregarApp(['state', 'atividadesLivres', 'listarAtividades', 'nomeAtividadeLivre', 'excluirAtividadeLivre'],
+    { antes: () => { globalThis.NativeBridge = ponte; if (globalThis.window) globalThis.window.NativeBridge = ponte; } });
+  const S = T.state;
+  ok(typeof aoReceber === 'function', 'app ouve o relógio');
+  S.equipamentos.tenis = [{ id: 't1', nome: 'Tênis', km: 100, ativo: true }];
+  const corridasAntes = Object.keys(S.corridaProgress || {}).length;
+
+  enviados.length = 0;
+  aoReceber({ dados: { t: 'r', r: resultado } });
+  await espera(400);
+  const hx = T.atividadesLivres().filter(a => a.hyrox && a.hyrox.id === 'hyrox_garmin_hyrox_1791200000');
+  ok(hx.length === 4, 'quatro atividades livres gravadas (' + hx.length + ')');
+  const c1 = hx.find(a => a.titulo === 'Corrida 1'), k1 = hx.find(a => a.titulo === 'Cardio 1');
+  ok(c1 && c1.tipo === 'corrida' && c1.distKm === 1 && c1.tempoSeg === 280 && c1.origem === 'garmin' && c1.fcMedia === 158, 'Corrida 1 gravada');
+  ok(k1 && k1.tipo === 'cardio' && k1.distKm === null && k1.tempoSeg === 185 && k1.fcMedia === 165, 'Cardio 1 gravado');
+  ok(T.nomeAtividadeLivre(c1) === 'Corrida 1' && T.nomeAtividadeLivre({ tipo: 'cardio' }) === 'Cardio', 'nome exibido');
+  ok(Object.keys(S.corridaProgress || {}).length === corridasAntes, 'não marca treino do plano como feito');
+  ok(S.equipamentos.tenis[0].km === 102 && c1.shoeCredit && c1.shoeCredit.km === 1 && !k1.shoeCredit, 'tênis ganha só os km das corridas');
+  const lista = T.listarAtividades().filter(a => a.hyrox);
+  ok(lista.length === 4 && lista[0].titulo === 'Cardio 2', 'aparecem no histórico, mais recente primeiro');
+  const ack = enviados.find(m => m.t === 'ack');
+  ok(ack && ack.ids[0] === resultado.resultId, 'confirma ao relógio depois de gravar');
+
+  // Reenvio do relógio (sem ack recebido): não duplica, confirma de novo.
+  enviados.length = 0;
+  aoReceber({ dados: { t: 'r', r: resultado } });
+  await espera(400);
+  ok(T.atividadesLivres().filter(a => a.hyrox).length === 4 && S.equipamentos.tenis[0].km === 102, 'reenvio não duplica');
+  ok(enviados.some(m => m.t === 'ack'), 'reenvio também recebe ack');
+
+  // Excluir uma corrida do HYROX devolve os km do tênis.
+  await T.excluirAtividadeLivre(c1.id);
+  ok(S.equipamentos.tenis[0].km === 101 && T.atividadesLivres().filter(a => a.hyrox).length === 3, 'excluir trecho devolve km do tênis');
+
+  semErro();
+  process.exit();
+})();

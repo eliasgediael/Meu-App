@@ -6674,7 +6674,8 @@ async function relogioReceber(d){
   // "Sincronizar agora" no relógio: reenvia a lista de treinos na hora.
   if(d.t==='pedir'){ await relogioEnviarTreinos({ forcar:true }); return; }
   if(d.t==='r'){
-    const ok = d.r && d.r.kind==='strength' ? await relogioImportarForca(d.r) : await relogioImportarResultado(d.r);
+    const ok = d.r && d.r.kind==='strength' ? await relogioImportarForca(d.r)
+      : d.r && d.r.kind==='hyrox' ? await relogioImportarHyrox(d.r) : await relogioImportarResultado(d.r);
     // Só confirma depois de gravar: sem "ack" o relógio mantém o resultado na fila e reenvia.
     if(ok){
       try{ lsSet(RELOGIO_RECEBIDO_KEY, JSON.stringify({ em:Date.now(), forca: !!(d.r && d.r.kind==='strength'), titulo: String((d.r && d.r.title) || '').slice(0,40) })); }catch(e){}
@@ -6718,6 +6719,34 @@ async function relogioImportarResultado(r){
   sincronizarCorridasGps();
   render();
   showToast('Corrida do relógio salva');
+  return true;
+}
+// Treino HYROX do relógio -> uma atividade livre por trecho ("Corrida 1" com distância e ritmo, "Cardio 1" só
+// tempo e FC), na ordem em que foram feitos. Retorna true quando o relógio já pode tirar da fila.
+async function relogioImportarHyrox(r){
+  const R = relogioApi();
+  const reg = R.registroHyroxDoResultado ? R.registroHyroxDoResultado(r) : null;
+  if(!reg) return true;                    // inválido: confirma para não travar a fila
+  if(state.viewingClient) return false;    // nunca grava na conta de outra pessoa
+  const ids = reg.trechos.map(t=>'hyrox:'+reg.hyroxId+':'+t.ordem);
+  if(ids.every(id=>atividadesLivres().some(a=>a.id===id))) return true; // já importado
+  const fimTreino = reg.fim || Date.now();
+  // Tênis ativo ganha os km de cada corrida (shoeCredit por trecho: excluir a atividade devolve os km).
+  const tenis = (state.equipamentos.tenis||[]).find(x=>x.ativo);
+  for(let i=0; i<reg.trechos.length; i++){
+    const t = reg.trechos[i];
+    if(atividadesLivres().some(a=>a.id===ids[i])) continue;
+    const fim = t.fim || fimTreino;
+    let shoeCredit = null;
+    if(tenis && t.km>0){ tenis.km = Math.round((tenis.km+t.km)*10)/10; shoeCredit = { tenisId:tenis.id, km:t.km }; }
+    await registrarAtividadeLivre({ id:ids[i], tipo:t.tipo, origem:'garmin', titulo:t.nome,
+      data:vdotISODate(new Date(t.inicio || fim)), inicio:t.inicio, fim,
+      distKm:t.km, tempoSeg:t.seg, paceSeg:t.paceSeg, fcMedia:t.fcMedia, shoeCredit,
+      hyrox:{ id:reg.hyroxId, ordem:t.ordem, total:reg.trechos.length } });
+  }
+  if(tenis) saveEquipamentos();
+  render();
+  showToast('HYROX do relógio salvo');
   return true;
 }
 // Musculação para o relógio: um treino por dia com exercícios nos próximos 7 dias (hoje incluso).
@@ -13874,7 +13903,7 @@ function frUltimaAtividade(){
   const hoje = todayISO();
   const ontem = (()=>{ const d = new Date(hoje+'T12:00:00'); d.setDate(d.getDate()-1); return vdotISODate(d); })();
   const quando = a.data===hoje ? 'hoje' : a.data===ontem ? 'ontem' : a.data ? a.data.slice(8,10)+'/'+a.data.slice(5,7) : '';
-  const nome = a.livre ? (TIPOS_ATIVIDADE_LIVRE[a.tipo] || 'Atividade') : (a.titulo || 'Atividade');
+  const nome = a.livre ? nomeAtividadeLivre(a) : (a.titulo || 'Atividade');
   const medida = a.distKm ? fmtKmMedido(a.distKm)+' km' : a.tempoSeg ? formatClock(a.tempoSeg) : '';
   return `<button class="ds-row fr-ultima" data-ultimaativ="${a.id}"><span class="nm">Última atividade</span><span class="aside">${[nome, medida, quando].filter(Boolean).join(' · ')}</span><span class="chev">${DS_CHEV}</span></button>`;
 }
@@ -15411,7 +15440,7 @@ function renderOutrasAtividadesDoDia(day){
   return `<div class="ds-section fr-outras">
     <div class="ds-label" style="margin-bottom:6px;">Outras atividades do dia</div>
     <div class="ds-list">
-      ${lista.map(a=>`<button class="ds-row" data-abriratividade="${a.id}">${a.tipo==='caminhada' ? ICONS.shoe : ICONS.run}<span class="nm">${TIPOS_ATIVIDADE_LIVRE[a.tipo] || 'Atividade'}<small>${rotuloAtividade(a)}</small></span><span class="chev">${DS_CHEV}</span></button>${hoje ? renderSugestaoVinculo(a) : ''}`).join('')}
+      ${lista.map(a=>`<button class="ds-row" data-abriratividade="${a.id}">${a.tipo==='caminhada' ? ICONS.shoe : a.tipo==='cardio' ? ICONS.flame : ICONS.run}<span class="nm">${nomeAtividadeLivre(a)}<small>${rotuloAtividade(a)}</small></span><span class="chev">${DS_CHEV}</span></button>${hoje ? renderSugestaoVinculo(a) : ''}`).join('')}
       ${hoje ? `<button class="ds-row" data-registrarlivre="1">${ICONS.plus}<span class="nm">Registrar atividade livre</span><span class="chev">${DS_CHEV}</span></button>` : ''}
     </div></div>`;
 }
@@ -16132,11 +16161,11 @@ function frFiltrarAtividades(lista, f){
   return lista;
 }
 function frNomeAtividade(a){
-  if(a.livre) return TIPOS_ATIVIDADE_LIVRE[a.tipo] || 'Atividade';
+  if(a.livre) return nomeAtividadeLivre(a);
   if(a.tipo==='musculacao') return frNomeTreinoMusc((state.workoutSessionsLog||[]).find(l=>'musc:'+(l.id||l.data)===a.id) || { title:a.titulo });
   return a.titulo || 'Corrida';
 }
-function frIconeAtividade(a){ return a.tipo==='musculacao' ? ICONS.dumbbell : a.tipo==='caminhada' ? ICONS.shoe : ICONS.run; }
+function frIconeAtividade(a){ return a.tipo==='musculacao' ? ICONS.dumbbell : a.tipo==='caminhada' ? ICONS.shoe : a.tipo==='cardio' ? ICONS.flame : ICONS.run; }
 function frCartaoAtividade(a){
   const kicker = a.livre ? 'Livre' : a.tipo==='musculacao' ? 'Força' : 'Corrida';
   const mets = [];
@@ -16503,8 +16532,8 @@ function renderAtividadesProgresso(){
   const todas = listarAtividades();
   if(!todas.length) return '';
   const n = state.progAtivTodas ? 60 : 6;
-  const icone = (a)=> a.tipo==='musculacao' ? ICONS.dumbbell : a.tipo==='caminhada' ? ICONS.shoe : ICONS.run;
-  const nome = (a)=> a.livre ? (TIPOS_ATIVIDADE_LIVRE[a.tipo] || 'Atividade') : (a.titulo || (a.tipo==='musculacao' ? 'Musculação' : 'Corrida'));
+  const icone = (a)=> a.tipo==='musculacao' ? ICONS.dumbbell : a.tipo==='caminhada' ? ICONS.shoe : a.tipo==='cardio' ? ICONS.flame : ICONS.run;
+  const nome = (a)=> a.livre ? nomeAtividadeLivre(a) : (a.titulo || (a.tipo==='musculacao' ? 'Musculação' : 'Corrida'));
   return `<div class="fr-progsec fr-ativsec">
     <div class="fr-proglbl" style="margin-top:4px;">Atividades</div>
     <div class="ds-list">${todas.slice(0, n).map(a=>`<button class="ds-row fr-histrow" data-ativ="${a.id}">${icone(a)}<span class="nm">${nome(a)}<small>${rotuloDataCurtaISO(a.data)}${rotuloAtividade(a) ? ' · '+rotuloAtividade(a) : ''}</small></span><span class="chev">${DS_CHEV}</span></button>`).join('')}</div>
