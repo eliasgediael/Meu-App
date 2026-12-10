@@ -1869,6 +1869,11 @@ button.mrt-chip, .mrt-chip[data-hybgoal]{ min-height:44px; padding:0 18px; displ
 .fr-sparkx{ display:flex; justify-content:space-between; font-size:10.5px; color:var(--text-faint); margin-top:2px; }
 .fr-sparkvazio{ height:46px; display:flex; align-items:center; justify-content:center; color:var(--text-faint); }
 .fr-progvazio{ font-size:14px; color:var(--text-dim); padding:6px 0 14px; }
+.fr-relstatus{ display:inline-flex; align-items:center; gap:8px; font-size:15px; font-weight:600; }
+.fr-relstatus i{ width:10px; height:10px; border-radius:50%; flex:none; }
+.fr-relrec .nm em{ font-style:normal; font-size:11px; font-weight:700; color:var(--on-accent); background:var(--accent); border-radius:6px; padding:1px 6px; margin-left:4px; vertical-align:2px; }
+.fr-relrec.novo{ background:var(--accent-soft); }
+.fr-rellist .nm small{ display:block; font-size:13px; font-weight:400; color:var(--text-dim); margin-top:4px; white-space:normal; }
 .fr-progsec .mrt-card{ margin-top:12px; }
 @media (max-width:359px){ .fr-progrow .gr{ width:96px; } .fr-progrow .gr svg{ width:96px; } .fr-progrow .val{ font-size:23px; } }
 .fr-next .mrt-wex-table{ table-layout:fixed; width:100%; }
@@ -6423,7 +6428,7 @@ function escolherAtividadeLivre(){
 }
 async function abrirResumoAtividade(id){
   const a = atividadesLivres().find(x=>x.id===id);
-  if(a && a.hyrox && a.hyrox.id){ abrirResumoHyrox(a); return; }
+  if(a && a.hyrox && a.hyrox.id){ abrirResumoHyrox(a.hyrox.id); return; }
   const rec = a && a.gpsRunId ? await gpsDbGet(a.gpsRunId) : null;
   // Sem a gravação neste aparelho o resumo não abre (e é nele que fica "Excluir"): oferece excluir aqui.
   if(!rec){
@@ -6568,6 +6573,30 @@ const RELOGIO_REENVIO_MS = 10*60*1000; // mesma lista: reenvia ao abrir o app se
 let _relogioOuvindo = false, _relogioFila = Promise.resolve(), _relogioEstado = null, _relogioTimer = null;
 let _relogioEstadoTimer = null, _relogioUltimoForcado = 0;
 const RELOGIO_RECEBIDO_KEY = 'relogioGarminUltimoRecebido';
+// Tela Relógio Garmin: "Atualizar" em andamento, hora da última verificação e o que chegou nesta abertura do app
+// (ids da lista da tela, marcados como "novo").
+let _relogioVerificando = false, _relogioVerificadoEm = 0;
+const _relogioNovos = new Set();
+// Registra de novo as mensagens do relógio (o SDK pode perder o registro quando o relógio reconecta) e relê o estado.
+async function relogioReregistrar(){
+  const R = relogioApi();
+  if(!R) return null;
+  const est = await (R.atualizar ? R.atualizar() : R.estado());
+  if(est && !est.erro && Array.isArray(est.relogios)){ _relogioEstado = est; relogioAtualizarModelo(est); }
+  return est;
+}
+async function relogioAtualizarAgora(){
+  if(_relogioVerificando || !relogioApi()) return;
+  _relogioVerificando = true; render();
+  let est = null;
+  try{ est = await relogioReregistrar(); }catch(e){}
+  _relogioVerificando = false; _relogioVerificadoEm = Date.now();
+  render();
+  const lista = (est && est.relogios) || [];
+  if(lista.some(r=>r.status==='conectado')) showToast('Relógio conectado. Abra o HYROX no relógio.');
+  else if(lista.some(r=>r.status==='bluetooth_desligado')) showToast('Bluetooth desligado: ligue para receber do relógio.');
+  else showToast('Relógio fora de alcance: abra o Garmin Connect com o relógio perto.');
+}
 function relogioApi(){ return (window.NativeBridge && NativeBridge.relogio && NativeBridge.relogio.disponivel()) ? NativeBridge.relogio : null; }
 function relogioIniciar(){
   const R = relogioApi();
@@ -6726,6 +6755,7 @@ async function relogioImportarResultado(r){
   }
   try{ await recalcularRecordesCorrida(); }catch(e){}
   sincronizarCorridasGps();
+  _relogioNovos.add('run:'+reg.runId);
   render();
   showToast('Corrida do relógio salva');
   return true;
@@ -6755,6 +6785,7 @@ async function relogioImportarHyrox(r){
       hyrox:{ id:reg.hyroxId, ordem:t.ordem, total:reg.trechos.length } });
   }
   if(tenis) saveEquipamentos();
+  _relogioNovos.add('hyroxgrp:'+reg.hyroxId);
   render();
   showToast('HYROX do relógio salvo');
   return true;
@@ -6897,6 +6928,13 @@ function escHtmlRelogio(s){ return String(s).replace(/[&<>"]/g, c=>({ '&':'&amp;
 function wireRelogioGarmin(){
   const R = relogioApi();
   if(!R) return;
+  const atu = document.getElementById('btnRelogioAtualizar');
+  if(atu) atu.onclick = ()=> relogioAtualizarAgora();
+  document.querySelectorAll('[data-relativ]').forEach(el=>{ el.onclick = ()=>{
+    const id = el.getAttribute('data-relativ'); _relogioNovos.delete(id); abrirAtividadeDaLista(id);
+  }; });
+  const opc = document.getElementById('btnRelogioOpcoes');
+  if(opc) opc.onclick = ()=> openSheet(`<div class="sheet-title">Relógio Garmin</div>${relogioGarminCardHtml()}`, ()=>wireRelogioGarmin());
   const esc = document.getElementById('btnRelogioEscolher');
   if(esc) esc.onclick = async ()=>{ const r = await R.escolher(); if(r && r.erro) showToast('Não consegui abrir o Garmin Connect'); };
   const rem = document.getElementById('btnRelogioRemoverRota');
@@ -6912,13 +6950,12 @@ function wireRelogioGarmin(){
       _relogioEstado=est; relogioAtualizarModelo(est); render(); showToast('Garmin desconectado');
     }catch(e){desconectar.disabled=false;showToast('Não foi possível confirmar a desconexão. Tente novamente.');}
   };
-  const env = document.getElementById('btnRelogioEnviar');
-  if(env) env.onclick = async ()=>{
+  ['btnRelogioEnviar','btnRelogioEnviarLista'].map(id=>document.getElementById(id)).filter(Boolean).forEach(env=>env.onclick = async ()=>{
     const r = await relogioEnviarTreinos({ forcar:true });
     if(r && r.enviados>0) showToast('Treinos enviados ao relógio');
     else showToast(r && r.motivo==='desconectado' ? 'Relógio fora de alcance — abra o Garmin Connect' : 'Não consegui enviar ao relógio');
     render();
-  };
+  });
 }
 
 /* ---------- Corridas GPS na nuvem ---------- */
@@ -10842,21 +10879,23 @@ function artesHyrox(hyroxId){
   };
 }
 function compartilharHyrox(hyroxId){ return abrirSeletorArtes('Compartilhar HYROX', artesHyrox(hyroxId), null); }
-// Tocar num trecho HYROX abre o treino inteiro: trechos, Compartilhar e excluir o trecho tocado.
-function abrirResumoHyrox(a){
-  const R = hyroxResumo(a.hyrox.id);
+// Tocar no HYROX abre o treino inteiro: trechos, Compartilhar e Excluir HYROX (todos os trechos).
+function abrirResumoHyrox(hyroxId){
+  const R = hyroxResumo(hyroxId);
+  if(!R.tr.length) return;
   const dt = arteDataLonga(R.data);
   openSheet(`
     <div class="sheet-title">HYROX</div>
     <div class="sheet-sub">${dt.dia}, ${dt.data} · ${formatClock(R.seg)}${R.km>0 ? ' · '+fmtKmMedido(R.km)+' km de corrida' : ''}</div>
-    <div class="ds-list" style="margin:10px 0 14px;">${R.tr.map(t=>`<div class="ds-row"><span class="nm">${escapeHtmlHyrox(t.titulo || nomeAtividadeLivre(t))}<small>${t.tipo==='corrida' ? (t.distKm ? fmtKmMedido(t.distKm)+' km' : '') + (t.paceSeg ? ' · '+formatPace(t.paceSeg)+'/km' : '') : (t.fcMedia ? 'FC média '+t.fcMedia : 'Cardio')}</small></span><span class="aside">${formatClock(t.tempoSeg||0)}</span></div>`).join('')}</div>
+    <div class="ds-list fr-rellist" style="margin:10px 0 14px;">${R.tr.map(t=>`<div class="ds-row"><span class="nm">${escapeHtmlHyrox(t.titulo || nomeAtividadeLivre(t))}<small>${t.tipo==='corrida' ? (t.distKm ? fmtKmMedido(t.distKm)+' km' : '') + (t.paceSeg ? ' · '+formatPace(t.paceSeg)+'/km' : '') : (t.fcMedia ? 'FC média '+t.fcMedia : 'Cardio')}</small></span><span class="aside">${formatClock(t.tempoSeg||0)}</span></div>`).join('')}</div>
     <button class="btn-primary" data-hyroxshare style="width:100%;">${ICONS.share} Compartilhar</button>
-    <button class="btn-ghost" data-hyroxdel style="width:100%;margin-top:8px;">Excluir ${escapeHtmlHyrox(a.titulo || nomeAtividadeLivre(a))}</button>`, (sh)=>{
-    sh.querySelector('[data-hyroxshare]').onclick = ()=>{ closeSheet(); compartilharHyrox(a.hyrox.id); };
+    <button class="btn-ghost" data-hyroxdel style="width:100%;margin-top:8px;color:var(--danger);">Excluir HYROX</button>`, (sh)=>{
+    sh.querySelector('[data-hyroxshare]').onclick = ()=>{ closeSheet(); compartilharHyrox(hyroxId); };
     sh.querySelector('[data-hyroxdel]').onclick = async ()=>{
       closeSheet();
-      if(await confirmarApp({ titulo:'Excluir trecho', texto:`Excluir "${a.titulo || nomeAtividadeLivre(a)}" deste HYROX? Os outros trechos continuam.`, ok:'Excluir', perigo:true })){
-        await excluirAtividadeLivre(a.id); render(); showToast('Trecho excluído');
+      if(await confirmarApp({ titulo:'Excluir HYROX', texto:`Excluir este HYROX com os ${R.tr.length} trechos? Os km de corrida saem do tênis.`, ok:'Excluir', perigo:true })){
+        for(const t of R.tr) await excluirAtividadeLivre(t.id);
+        render(); showToast('HYROX excluído');
       }
     };
   });
@@ -14053,7 +14092,7 @@ function frAtalhos(){
   </div>`;
 }
 function frUltimaAtividade(){
-  let a = null; try{ a = listarAtividades()[0]; }catch(e){ a = null; }
+  let a = null; try{ a = listarAtividadesTela()[0]; }catch(e){ a = null; }
   if(!a) return '';
   const hoje = todayISO();
   const ontem = (()=>{ const d = new Date(hoje+'T12:00:00'); d.setDate(d.getDate()-1); return vdotISODate(d); })();
@@ -16045,7 +16084,7 @@ function wireTreinoTemplateActions(){
 const SUB_V2_TABS = ['progresso','comparativo','medidas','equipamentos','biblioteca','conta','integracoes','saudeRelogio','personal','preferencias','maisOpcoes','recursos','sincronizacao'];
 const SUB_V2_TITULOS = {
   progresso:'Progresso', comparativo:'Comparativo', medidas:'Medidas corporais', equipamentos:'Equipamentos', biblioteca:'Biblioteca',
-  conta:'Conta', integracoes:'Integrações', saudeRelogio:'Saúde do relógio', personal:'Personal trainer', preferencias:'Configurações', maisOpcoes:'Dados e backup',
+  conta:'Conta', integracoes:'Integrações', saudeRelogio:'Relógio Garmin', personal:'Personal trainer', preferencias:'Configurações', maisOpcoes:'Dados e backup',
   recursos:'Mais recursos',
   sincronizacao:'Sincronização',
 };
@@ -16212,7 +16251,7 @@ function frPeriodoProg(modo){
 }
 function frKmEntre(a, b){ return corridasConcluidas().filter(r=>r.data>=a && r.data<=b).reduce((t,r)=>t+(parseFloat(r.km)||0), 0); }
 function frForcaEntre(a, b){ return (state.workoutSessionsLog||[]).filter(s=>s.data && s.data>=a && s.data<=b).length; }
-function frTreinosEntre(a, b){ return listarAtividades().filter(x=>x.data && x.data>=a && x.data<=b && x.tipo!=='caminhada').length; }
+function frTreinosEntre(a, b){ return listarAtividadesTela().filter(x=>x.data && x.data>=a && x.data<=b && x.tipo!=='caminhada').length; }
 function frDeltaHtml(novo, velho, unid, pct){
   if(velho==null) return '';
   const d = pct ? (velho>0 ? Math.round((novo-velho)/velho*100) : null) : Math.round((novo-velho)*10)/10;
@@ -16320,14 +16359,21 @@ function frNomeAtividade(a){
   if(a.tipo==='musculacao') return frNomeTreinoMusc((state.workoutSessionsLog||[]).find(l=>'musc:'+(l.id||l.data)===a.id) || { title:a.titulo });
   return a.titulo || 'Corrida';
 }
-function frIconeAtividade(a){ return a.tipo==='musculacao' ? ICONS.dumbbell : a.tipo==='caminhada' ? ICONS.shoe : a.tipo==='cardio' ? ICONS.flame : ICONS.run; }
+function frIconeAtividade(a){ return a.tipo==='musculacao' ? ICONS.dumbbell : a.tipo==='caminhada' ? ICONS.shoe : (a.tipo==='cardio' || a.tipo==='hyrox') ? ICONS.flame : ICONS.run; }
 function frCartaoAtividade(a){
-  const kicker = a.livre ? 'Livre' : a.tipo==='musculacao' ? 'Força' : 'Corrida';
+  const kicker = a.hyroxGrupo ? 'HYROX · relógio' : a.livre ? 'Livre' : a.tipo==='musculacao' ? 'Força' : 'Corrida';
   const mets = [];
-  if(a.distKm) mets.push([fmtKmMedido(a.distKm)+' km', 'Distância']);
-  if(a.tempoSeg) mets.push(a.tipo==='musculacao' ? [Math.max(1, Math.round(a.tempoSeg/60))+' min', 'Duração'] : [formatClock(a.tempoSeg), 'Tempo']);
-  if(a.distKm && a.tempoSeg) mets.push([formatPace(a.tempoSeg/a.distKm)+'/km', 'Ritmo']);
-  if(a.tipo==='musculacao' && a.series) mets.push([String(a.series), 'Séries']);
+  // HYROX: total time, run km and segments (a pace over the whole workout would mix running and stations).
+  if(a.hyroxGrupo){
+    if(a.tempoSeg) mets.push([formatClock(a.tempoSeg), 'Total']);
+    if(a.distKm) mets.push([fmtKmMedido(a.distKm)+' km', 'Corrida']);
+    mets.push([String(a.hyroxGrupo.trechos), 'Trechos']);
+  }else{
+    if(a.distKm) mets.push([fmtKmMedido(a.distKm)+' km', 'Distância']);
+    if(a.tempoSeg) mets.push(a.tipo==='musculacao' ? [Math.max(1, Math.round(a.tempoSeg/60))+' min', 'Duração'] : [formatClock(a.tempoSeg), 'Tempo']);
+    if(a.distKm && a.tempoSeg) mets.push([formatPace(a.tempoSeg/a.distKm)+'/km', 'Ritmo']);
+    if(a.tipo==='musculacao' && a.series) mets.push([String(a.series), 'Séries']);
+  }
   return `<button class="fr-ativcard" data-ativ="${a.id}">
     <span class="fr-ativic">${frIconeAtividade(a)}</span>
     <span class="fr-ativtx"><small>${kicker}</small><b>${frNomeAtividade(a)}</b><span class="dt">${rotuloDataCurtaISO(a.data)}</span>
@@ -16339,7 +16385,7 @@ function frChipsFiltro(atual, attr){
   return `<div class="fr-filtros" role="tablist">${[['todas','Todas'],['corrida','Corrida'],['forca','Força'],['livres','Livres']].map(([k,l])=>`<button class="${atual===k?'on':''}" ${attr}="${k}" role="tab" aria-selected="${atual===k}">${l}</button>`).join('')}</div>`;
 }
 function frAtividadesProgresso(){
-  const todas = listarAtividades();
+  const todas = listarAtividadesTela();
   const f = state.progFiltro || 'todas';
   const lista = frFiltrarAtividades(todas, f);
   return `<div class="fr-progsec">
@@ -16351,10 +16397,10 @@ function frAtividadesProgresso(){
 }
 // Histórico completo: filtro, semana com marcação dos dias que têm atividade, lista agrupada por data.
 function frHistoricoAtividades(){
-  const todas = listarAtividades();
+  const todas = listarAtividadesTela();
   const f = state.histFiltro==='livres' ? 'todas' : state.histFiltro || 'todas';
   const origem = state.histOrigem || (state.histFiltro==='livres'?'livres':'todas');
-  const filtradas = todas.filter(a=>(f==='todas' || (f==='forca' ? a.tipo==='musculacao' : a.tipo==='corrida')) && (origem==='todas' || (origem==='livres' ? !!a.livre : !a.livre)));
+  const filtradas = todas.filter(a=>(f==='todas' || (f==='forca' ? a.tipo==='musculacao' : (a.tipo==='corrida' || a.tipo==='hyrox'))) && (origem==='todas' || (origem==='livres' ? !!a.livre : !a.livre)));
   const ref = state.histSemana || vdotISODate(vdotMondayOf(new Date()));
   const dRef = new Date(ref+'T12:00:00');
   const mesTit = `${FR_MESES[dRef.getMonth()].charAt(0).toUpperCase()+FR_MESES[dRef.getMonth()].slice(1)} ${dRef.getFullYear()}`;
@@ -16477,7 +16523,8 @@ function frUltimaAtividadeCartao(a){
   }else{
     if(a.distKm) mets.push(fmtKmMedido(a.distKm)+' km');
     if(a.tempoSeg) mets.push(formatClock(a.tempoSeg));
-    if(a.distKm && a.tempoSeg) mets.push(formatPace(a.tempoSeg/a.distKm)+'/km');
+    if(a.hyroxGrupo) mets.push(a.hyroxGrupo.trechos+' trechos');
+    else if(a.distKm && a.tempoSeg) mets.push(formatPace(a.tempoSeg/a.distKm)+'/km');
   }
   let thumb;
   if(a.tipo==='musculacao' && log){
@@ -16513,7 +16560,7 @@ function frProgressoPrincipal(modo, temCiclo){
       <div class="fr-pevol-seg"><button class="${ev==='corrida'?'on':''}" data-progevol="corrida">Corrida</button><button class="${ev==='musc'?'on':''}" data-progevol="musc">Musculação</button></div></div>
     ${frGraficoBarrasProg(vals, I.baldes.map(x=>x.rot), fmt)}
   </div>`;
-  const ultimas = listarAtividades().filter(a=>a.data>=I.ini && a.data<=I.fim).slice(0, 3);
+  const ultimas = listarAtividadesTela().filter(a=>a.data>=I.ini && a.data<=I.fim).slice(0, 3);
   const atividades = `<div class="fr-pult">
     <div class="fr-ptit">Atividades do período</div>
     ${ultimas.length ? `<div class="fr-psub">${ultimas.length===1 ? 'Registro mais recente' : ultimas.length+' registros mais recentes'}</div><div class="fr-ult-lista">${ultimas.map(frUltimaAtividadeCartao).join('')}</div>`
@@ -16684,10 +16731,10 @@ function renderProgressoV2(){
 }
 // Todas as atividades (plano e livres, corrida e musculação), uma por linha, da mais recente para a mais antiga.
 function renderAtividadesProgresso(){
-  const todas = listarAtividades();
+  const todas = listarAtividadesTela();
   if(!todas.length) return '';
   const n = state.progAtivTodas ? 60 : 6;
-  const icone = (a)=> a.tipo==='musculacao' ? ICONS.dumbbell : a.tipo==='caminhada' ? ICONS.shoe : a.tipo==='cardio' ? ICONS.flame : ICONS.run;
+  const icone = (a)=> a.tipo==='musculacao' ? ICONS.dumbbell : a.tipo==='caminhada' ? ICONS.shoe : (a.tipo==='cardio' || a.tipo==='hyrox') ? ICONS.flame : ICONS.run;
   const nome = (a)=> a.livre ? nomeAtividadeLivre(a) : (a.titulo || (a.tipo==='musculacao' ? 'Musculação' : 'Corrida'));
   return `<div class="fr-progsec fr-ativsec">
     <div class="fr-proglbl" style="margin-top:4px;">Atividades</div>
@@ -16696,6 +16743,7 @@ function renderAtividadesProgresso(){
   </div>`;
 }
 function abrirAtividadeDaLista(id){
+  if(String(id).startsWith('hyroxgrp:')) return abrirResumoHyrox(String(id).slice(9));
   const a = listarAtividades().find(x=>x.id===id); if(!a) return;
   if(a.livre) return abrirResumoAtividade(a.id);
   if(a.tipo==='musculacao') return a.muscLogId ? abrirMuscHistoryV2(a.muscLogId) : null;
@@ -17434,30 +17482,56 @@ function renderIntegracoesV2(){
       ${relogioGarminCardHtml()}</div>` : '';
   return garmin + (!relogioApi() ? '<div class="mrt-card"><h2>Garmin</h2><p>A conexão com o relógio está disponível no app do iPhone, pela ponte nativa Garmin.</p></div>' : '') + '<div class="mrt-card"><h2>Strava</h2><p>Integração ainda em desenvolvimento.</p></div>';
 }
+// Relógio Garmin (mockup aprovado em 10/12/2026): estado do relógio, botão Atualizar, o que chegou do relógio
+// (cada HYROX num cartão só) e, embaixo, as opções de envio/troca. A lista se refaz sozinha quando chega algo.
 function renderSaudeRelogioV2(){
   const R = relogioApi();
   if(!R){
     return `<div class="empty-state"><div class="icon-box lg">${ICONS.watch}</div>
       <div class="t">Relógio Garmin</div>
-      <div class="s">O relógio Garmin com o app FORZA RUN se conecta pelo app do iPhone.</div></div>`;
+      <div class="s">O relógio Garmin se conecta pelo app do iPhone.</div></div>`;
   }
-  let nCorr = 0, nForca = 0;
-  try{ const it = relogioItensEnviados(relogioMensagemTreinos()); nCorr = it.filter(w=>!w.y).length; nForca = it.filter(w=>w.y==='f').length; }catch(e){}
-  let rec = null; try{ rec = JSON.parse(lsGet(RELOGIO_RECEBIDO_KEY) || 'null'); }catch(e){}
-  const quando = (t)=> new Date(t).toLocaleString('pt-BR',{ day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' });
+  const est = _relogioEstado || {};
+  const lista = est.relogios || [];
+  const TXT = { conectado:'conectado', desconectado:'fora de alcance', bluetooth_desligado:'Bluetooth desligado', nao_encontrado:'não encontrado' };
+  const r0 = lista[0];
+  const conectado = lista.some(r=>r.status==='conectado');
+  const hora = (t)=> new Date(t).toLocaleTimeString('pt-BR',{ hour:'2-digit', minute:'2-digit' });
+  const status = r0
+    ? `<span class="fr-relstatus"><i style="background:${conectado ? 'var(--run)' : 'var(--text-dim)'}"></i>${escHtmlRelogio(r0.nome || r0.modelo || 'Relógio')} · ${TXT[r0.status] || r0.status}</span>`
+    : `<span class="fr-relstatus"><i style="background:var(--text-dim)"></i>${est.precisaGarminConnect ? 'Instale o Garmin Connect' : 'Nenhum relógio escolhido'}</span>`;
+  const dica = !r0 ? 'Escolha o relógio no Garmin Connect para receber os treinos.'
+    : !conectado ? 'Abra o Garmin Connect e deixe o relógio perto do celular.'
+    : 'Deixe o app HYROX aberto no relógio: o treino chega em até 15 segundos.';
+  const topo = r0
+    ? `<button class="btn-primary" id="btnRelogioAtualizar" style="width:100%;margin-top:14px;" ${_relogioVerificando ? 'aria-busy="true"' : ''}>${_relogioVerificando ? 'Verificando…' : 'Atualizar'}</button>`
+    : `<button class="btn-primary" id="btnRelogioEscolher" style="width:100%;margin-top:14px;">Escolher relógio</button>`;
+  let recebidos = [];
+  try{ recebidos = listarAtividadesTela().filter(a=>a.relogio).slice(0, 10); }catch(e){}
+  const detalhe = (a)=>{
+    const p = [rotuloDataCurtaISO(a.data)];
+    if(a.tempoSeg) p.push(formatClock(a.tempoSeg));
+    if(a.hyroxGrupo) p.push(a.hyroxGrupo.trechos + ' trechos');
+    if(a.distKm) p.push(fmtKmMedido(a.distKm) + ' km' + (a.hyroxGrupo ? ' de corrida' : ''));
+    return p.join(' · ');
+  };
+  const nome = (a)=> a.hyroxGrupo ? 'HYROX' : a.tipo==='musculacao' ? 'Musculação' : a.livre ? nomeAtividadeLivre(a) : (a.titulo || 'Corrida');
+  const cartao = (a)=>`<button class="ds-row fr-relrec ${_relogioNovos.has(a.id) ? 'novo' : ''}" data-relativ="${escHtmlRelogio(a.id)}">${frIconeAtividade(a)}<span class="nm">${escHtmlRelogio(nome(a))}${_relogioNovos.has(a.id) ? ' <em>novo</em>' : ''}<small>${detalhe(a)}</small></span><span class="chev">${DS_CHEV}</span></button>`;
+  let ultimo = null; try{ ultimo = JSON.parse(lsGet(RELOGIO_ENVIO_KEY) || 'null'); }catch(e){}
   return `
-    <div class="mrt-card">${relogioGarminCardHtml()}</div>
     <div class="mrt-card">
-      <div class="mrt-medlabel">Treinos para o relógio</div>
-      <div class="mrt-sub" style="margin:4px 0;">Corrida: ${nCorr} treino${nCorr===1?'':'s'} · Musculação: ${nForca} dia${nForca===1?'':'s'}</div>
-      <div class="mrt-sub" style="margin:4px 0;">Vão todas as corridas do plano desde segunda (as feitas aparecem como feitas) e a musculação de cada dia da semana. As semanas seguintes entram quando o plano gerar cada uma.</div>
-      ${rec ? `<div class="mrt-sub" style="margin:4px 0;">Última atividade recebida do relógio: ${rec.forca ? 'musculação' : 'corrida'}${rec.titulo ? ' (' + escHtmlRelogio(rec.titulo) + ')' : ''} em ${quando(rec.em)}</div>` : ''}
+      ${status}
+      ${topo}
+      <div class="mrt-sub" style="margin:8px 0 0;text-align:center;">${_relogioVerificadoEm ? 'Verificado às ' + hora(_relogioVerificadoEm) + '. ' : ''}${dica}</div>
     </div>
-    <div class="mrt-card">
-      <div class="mrt-medlabel">Dados de saúde</div>
-      <div class="mrt-sub" style="margin:4px 0;">Estresse, Body Battery e frequência cardíaca do relógio ainda não chegam ao app: dependem de uma atualização do app FORZA RUN no relógio.</div>
-      <div class="mrt-sub" style="margin:4px 0;">Sono e HRV não aparecem aqui: a Garmin não libera esses dados para apps de relógio.</div>
-    </div>`;
+    <div class="ds-label">Recebidos do relógio</div>
+    ${recebidos.length ? `<div class="ds-list fr-rellist">${recebidos.map(cartao).join('')}</div>`
+      : `<div class="fr-progvazio">Nada recebido ainda. Termine um treino no app HYROX do relógio e ele aparece aqui.</div>`}
+    ${r0 ? `<div class="ds-label" style="margin-top:22px;">Mais opções</div>
+    <div class="ds-list fr-rellist">
+      <button class="ds-row" id="btnRelogioEnviarLista"><span class="nm">Enviar treinos ao relógio<small>${ultimo ? 'Último envio: ' + ultimo.qtd + ' treino' + (ultimo.qtd===1 ? '' : 's') + ' em ' + new Date(ultimo.em).toLocaleString('pt-BR',{ day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }) : 'Corridas e musculação do plano'}</small></span><span class="chev">${DS_CHEV}</span></button>
+      <button class="ds-row" id="btnRelogioOpcoes"><span class="nm">Trocar ou desconectar relógio</span><span class="chev">${DS_CHEV}</span></button>
+    </div>` : ''}`;
 }
 function renderPersonalV2(){
   if(!(state.authUser && !state.viewingClient)){
@@ -17524,7 +17598,7 @@ const PREF_BUSCA = [
   ['Pausa automática na corrida', 'corrida', 'parar pausar semáforo'],
   ['Aviso do fim do descanso', 'musculacao', 'descanso bipe vibração volume timer intervalo'],
   ['Equipamentos', 'equip', 'tênis local academia casa halteres'],
-  ['Saúde do relógio', 'equip', 'garmin relógio conectar'],
+  ['Relógio Garmin', 'equip', 'garmin relógio conectar hyrox atualizar recebidos'],
   ['Unidades', 'exibicao', 'quilômetros quilos km kg'],
   ['Tema', 'exibicao', 'claro escuro aparência'],
   ['Corpo do mapa muscular', 'exibicao', 'masculino feminino corpo figura anatomia'],
@@ -17579,7 +17653,7 @@ function renderPreferenciasV2(){
     ${ir('sincronizacao', ICONS.upload, 'Sincronização', 'Estado dos dados neste aparelho e na conta')}
   </div><div class="ds-label fr-plbl">Treino</div><div class="ds-list">
     ${ir('equipamentos', ICONS.shoe, 'Equipamentos', 'Local, tênis e relógio')}
-    ${ir('saudeRelogio', ICONS.watch, 'Saúde do relógio', '')}  </div><div class="ds-label fr-plbl">Voz e corrida</div><div class="mrt-card" style="padding:6px 16px;">
+    ${ir('saudeRelogio', ICONS.watch, 'Relógio Garmin', '')}  </div><div class="ds-label fr-plbl">Voz e corrida</div><div class="mrt-card" style="padding:6px 16px;">
     ${linha(ICONS.volumeOn, 'Voz nos treinos', `<button type="button" role="switch" aria-label="Voz nos treinos" aria-checked="${state.vozAtiva!==false}" class="mrt-switch ${state.vozAtiva===false?'':'on'}" id="mrtPrefVoz"><i></i></button>`)}
     <button type="button" class="mrt-togglerow fr-config-voice" data-escolhervoz><span class="icon-box">${ICONS.user}</span><span class="nm">Voz do treino</span><span class="mrt-sub" style="margin:0;max-width:45%;overflow-wrap:anywhere;">${(state.preferencias||{}).vozNome || 'Automática'}</span></button>
     ${linha(ICONS.run, 'Voz a cada km', `<button type="button" role="switch" aria-label="Voz a cada km" aria-checked="${(state.preferencias||{}).vozKm!==false}" class="mrt-switch ${(state.preferencias||{}).vozKm===false?'':'on'}" data-prefsw="vozKm"><i></i></button>`)}
@@ -20139,7 +20213,7 @@ document.addEventListener('click', (e)=>{
   window.addEventListener('pagehide', ()=>sessaoMarcar(false));
   document.addEventListener('visibilitychange', ()=>{
     sessaoMarcar(document.visibilityState==='visible');
-    if(document.visibilityState==='visible') relogioEnviarTreinos();
+    if(document.visibilityState==='visible'){ relogioEnviarTreinos(); relogioReregistrar().then(()=>{ if(state.tab==='saudeRelogio' && !state.modalOpen) render(); }).catch(()=>{}); }
   });
   window.addEventListener('online', ()=>{
     cloudDownUntil = 0;

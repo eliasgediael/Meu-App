@@ -36,17 +36,47 @@ function listarAtividades(){
     const km = parseFloat(p.km) || null, seg = parseClockInput(p.tempo) || null;
     out.push({ id: p.gpsRunId ? 'run:'+p.gpsRunId : 'prog:'+chave, tipo:'corrida', livre:false, origem: p.gpsRunId ? 'gravada' : 'manual',
       data:p.data || null, distKm:km, tempoSeg:seg, paceSeg: km && seg ? seg/km : null, gpsRunId:p.gpsRunId || null,
-      sessao:{ chave, modalidade:'corrida' }, titulo:(((state.treinos||[]).find(t=>t.day===chave)) || {}).type || 'Corrida' });
+      relogio: p.origem==='garmin', sessao:{ chave, modalidade:'corrida' }, titulo:(((state.treinos||[]).find(t=>t.day===chave)) || {}).type || 'Corrida' });
   });
-  atividadesLivres().forEach(a=>out.push({ ...a, livre:true, sessao:null }));
+  atividadesLivres().forEach(a=>out.push({ ...a, livre:true, relogio: a.origem==='garmin', sessao:null }));
   (state.workoutSessionsLog || []).forEach(l=>{
     if(!l || !l.data) return;
     out.push({ id:'musc:'+(l.id||l.data), tipo:'musculacao', livre:false, origem:'execucao', data:l.data, tempoSeg:l.duracaoSeg || null,
-      muscLogId:l.id || null, sessao: l.day ? { chave:l.day, modalidade:'musculacao' } : null, titulo:l.title || 'Musculação', series:l.series || 0 });
+      muscLogId:l.id || null, relogio: l.origem==='garmin', sessao: l.day ? { chave:l.day, modalidade:'musculacao' } : null, titulo:l.title || 'Musculação', series:l.series || 0 });
   });
   const quando = (a)=>(a.data || '') + 'T' + String(a.inicio || 0).padStart(15, '0');
   return out.sort((a, b)=>quando(b).localeCompare(quando(a)));
 }
+// Lists shown on screen: the segments of one HYROX workout (free activities sharing hyrox.id) become a single
+// item, so an 8-segment HYROX is one card instead of eight. Totals and records keep using listarAtividades().
+// Group item: { id:'hyroxgrp:<hyroxId>', tipo:'hyrox', titulo:'HYROX', distKm (run km), tempoSeg (total),
+// hyroxGrupo:{ id, trechos, fcMedia } }, placed where its newest segment was.
+function agruparHyrox(lista){
+  const grupos = new Map(), out = [];
+  (lista || []).forEach(a=>{
+    const id = a && a.hyrox && a.hyrox.id;
+    if(!id){ out.push(a); return; }
+    let g = grupos.get(id);
+    if(!g){
+      g = { id:'hyroxgrp:'+id, tipo:'hyrox', livre:true, origem:a.origem || 'garmin', relogio:true, sessao:null, titulo:'HYROX', data:a.data,
+        inicio:a.inicio || null, distKm:0, tempoSeg:0, hyroxGrupo:{ id, trechos:0, fcMedia:null }, _fc:[] };
+      grupos.set(id, g); out.push(g);
+    }
+    g.hyroxGrupo.trechos++;
+    g.tempoSeg += a.tempoSeg || 0;
+    if(a.tipo==='corrida') g.distKm += a.distKm || 0;
+    if(a.fcMedia) g._fc.push([a.fcMedia, a.tempoSeg || 1]);
+    if(a.inicio && (!g.inicio || a.inicio < g.inicio)){ g.inicio = a.inicio; g.data = a.data; }
+  });
+  grupos.forEach(g=>{
+    g.distKm = g.distKm ? Math.round(g.distKm*100)/100 : null;
+    const peso = g._fc.reduce((t,x)=>t+x[1], 0);
+    g.hyroxGrupo.fcMedia = peso ? Math.round(g._fc.reduce((t,x)=>t+x[0]*x[1], 0)/peso) : null;
+    delete g._fc;
+  });
+  return out;
+}
+function listarAtividadesTela(){ return agruparHyrox(listarAtividades()); }
 function atividadesDoDia(iso){ return listarAtividades().filter(a=>a.data===iso); }
 function atividadesLivresDoDia(iso){ return atividadesLivres().filter(a=>a.data===iso); }
 
@@ -85,7 +115,7 @@ async function excluirAtividadeLivre(id){
 
 Object.assign(globalThis, {
   ATIVIDADES_VERSAO, TIPOS_ATIVIDADE_LIVRE, nomeAtividadeLivre, saveAtividades, carregarAtividades, atividadesLivres, progressoTemRegistro,
-  listarAtividades, atividadesDoDia, atividadesLivresDoDia, conclusaoCorrida, registrarAtividadeLivre, excluirAtividadeLivre,
+  listarAtividades, agruparHyrox, listarAtividadesTela, atividadesDoDia, atividadesLivresDoDia, conclusaoCorrida, registrarAtividadeLivre, excluirAtividadeLivre,
 });
 
 // ---------- Vínculo de atividade livre com o treino do dia (Bloco 9, só por escolha do usuário) ----------

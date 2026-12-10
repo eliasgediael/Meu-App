@@ -34,6 +34,8 @@ const relogio = {
   disponivel: () => Capacitor.getPlatform() === 'ios',
   async estado() { try { return await RelogioGarmin.estado(); } catch (e) { return { relogios: [], erro: (e && e.message) || String(e) }; } },
   async escolher() { try { return await RelogioGarmin.escolher(); } catch (e) { return { erro: (e && e.message) || String(e) }; } },
+  // Registers the watch messages again and returns the state (the "Atualizar" button and app resume).
+  async atualizar() { try { return await RelogioGarmin.atualizar(); } catch (e) { return this.estado(); } },
   async esquecer() { try { return await RelogioGarmin.esquecer(); } catch (e) { return { relogios: [] }; } },
   // Resolve { enviados, resultados, motivo? }; enviados = 0 quando não há relógio conectado.
   // app: 'hyrox' manda para o app HYROX do relógio; sem app, para o app FORZA RUN.

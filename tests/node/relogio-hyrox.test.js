@@ -5,7 +5,7 @@ const { carregarApp, espera, ok, semErro } = require('../harness/carregar.js');
 const Contrato = require('../../src/relogio/garmin-contrato.js');
 
 const enviados = [];
-let aoReceber = null;
+let aoReceber = null, reregistros = 0;
 const ponte = {
   isNative: () => true,
   relogio: {
@@ -15,6 +15,7 @@ const ponte = {
     escolher: async () => ({}),
     enviar: async (m, app) => { enviados.push({ ...JSON.parse(JSON.stringify(m)), _app: app || 'forza' }); return { enviados: 1, resultados: [] }; },
     ouvir: (cb) => { aoReceber = cb; },
+    atualizar: async () => { reregistros++; return { relogios: [{ id: 'x', nome: 'Relógio', modelo: 'Forerunner® 55', status: 'conectado' }] }; },
   },
 };
 
@@ -46,7 +47,8 @@ const resultado = {
   ok(reg.trechos[0].trilha === null, 'sem trajeto: null');
 
   // Dentro do app.
-  const T = await carregarApp(['state', 'atividadesLivres', 'listarAtividades', 'nomeAtividadeLivre', 'excluirAtividadeLivre'],
+  const T = await carregarApp(['state', 'atividadesLivres', 'listarAtividades', 'listarAtividadesTela', 'nomeAtividadeLivre', 'excluirAtividadeLivre',
+    'renderSaudeRelogioV2', 'relogioAtualizarAgora', 'frHistoricoAtividades'],
     { antes: () => { globalThis.NativeBridge = ponte; if (globalThis.window) globalThis.window.NativeBridge = ponte; } });
   const S = T.state;
   ok(typeof aoReceber === 'function', 'app ouve o relógio');
@@ -76,6 +78,19 @@ const resultado = {
   await espera(400);
   ok(T.atividadesLivres().filter(a => a.hyrox).length === 4 && S.equipamentos.tenis[0].km === 102, 'reenvio não duplica');
   ok(enviados.some(m => m.t === 'ack' && m._app === 'hyrox'), 'reenvio também recebe ack');
+
+  // Telas: o HYROX aparece como um cartão só, no histórico e na tela Relógio Garmin, marcado como novo.
+  const tela = T.listarAtividadesTela().filter(a => a.tipo === 'hyrox');
+  ok(tela.length === 1 && tela[0].id === 'hyroxgrp:hyrox_garmin_hyrox_1791200000' && tela[0].hyroxGrupo.trechos === 4
+    && tela[0].tempoSeg === 860 && tela[0].distKm === 2.01 && tela[0].hyroxGrupo.fcMedia > 150, 'HYROX vira um item só na lista da tela');
+  ok(!T.listarAtividadesTela().some(a => a.hyrox), 'nenhum trecho solto na lista da tela');
+  const hist = T.frHistoricoAtividades();
+  ok((hist.match(/data-ativ="hyroxgrp:/g) || []).length === 1 && !/data-ativ="hyrox:/.test(hist) && hist.includes('Trechos'), 'histórico: um cartão HYROX com o número de trechos');
+  let rel = T.renderSaudeRelogioV2();
+  ok(rel.includes('data-relativ="hyroxgrp:hyrox_garmin_hyrox_1791200000"') && rel.includes('<em>novo</em>') && rel.includes('4 trechos'), 'Relógio Garmin: HYROX recebido aparece como novo');
+  await T.relogioAtualizarAgora();
+  rel = T.renderSaudeRelogioV2();
+  ok(reregistros === 1 && rel.includes('Verificado às'), 'Atualizar registra o relógio de novo e mostra a hora');
 
   // Mensagem do app HYROX que não é treino HYROX: ignorada, sem ack.
   enviados.length = 0;

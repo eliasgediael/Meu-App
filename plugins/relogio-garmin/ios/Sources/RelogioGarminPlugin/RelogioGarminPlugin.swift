@@ -19,6 +19,7 @@ public class RelogioGarminPlugin: CAPPlugin, CAPBridgedPlugin, IQUIOverrideDeleg
         CAPPluginMethod(name: "estado", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "escolher", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "esquecer", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "atualizar", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "enviar", returnType: CAPPluginReturnPromise)
     ]
 
@@ -61,6 +62,17 @@ public class RelogioGarminPlugin: CAPPlugin, CAPBridgedPlugin, IQUIOverrideDeleg
             ConnectIQ.sharedInstance().unregister(forAllDeviceEvents: self)
             self.aparelhos = []
             self.salvarAparelhos()
+            call.resolve(self.resumo())
+        }
+    }
+
+    /// "Atualizar" button: registers the watch apps' messages and device events again (the SDK can lose the
+    /// registration when the watch reconnects or the app comes back from the background) and returns the state.
+    @objc func atualizar(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            ConnectIQ.sharedInstance().unregister(forAllAppMessages: self)
+            ConnectIQ.sharedInstance().unregister(forAllDeviceEvents: self)
+            self.registrarTodos()
             call.resolve(self.resumo())
         }
     }
