@@ -31,21 +31,30 @@ public class RelogioGarminPlugin: CAPPlugin, CAPBridgedPlugin, IQUIOverrideDeleg
     /// Precisa ser igual ao CFBundleURLSchemes adicionado no Info.plist (workflow ios-build.yml).
     private static let urlScheme = "forzarun-ciq"
     private static let chaveAparelhos = "relogioGarmin.aparelhos"
+    /// Diagnostic of the last return from Garmin Connect: { em (ms), qtd (devices in the URL) }.
+    private static let chaveUltimaURL = "relogioGarmin.ultimaURL"
 
     private var aparelhos: [IQDevice] = []
     private var precisaGarminConnect = false
+    /// Last forzarun-ciq:// URL already handled, so the one kept by Capacitor (lastURL) is read only once.
+    private var urlTratada: String? = nil
 
     override public func load() {
         ConnectIQ.sharedInstance().initialize(withUrlScheme: Self.urlScheme, uiOverrideDelegate: self)
         aparelhos = carregarAparelhos()
         registrarTodos()
         NotificationCenter.default.addObserver(self, selector: #selector(abriuURL(_:)), name: .capacitorOpenURL, object: nil)
+        // Cold start: the URL from Garmin Connect may have arrived before this observer existed.
+        DispatchQueue.main.async { self.tratarURLGuardada() }
     }
 
     // MARK: - Métodos do JS
 
     @objc func estado(_ call: CAPPluginCall) {
-        DispatchQueue.main.async { call.resolve(self.resumo()) }
+        DispatchQueue.main.async {
+            self.tratarURLGuardada()
+            call.resolve(self.resumo())
+        }
     }
 
     @objc func escolher(_ call: CAPPluginCall) {
@@ -62,6 +71,8 @@ public class RelogioGarminPlugin: CAPPlugin, CAPBridgedPlugin, IQUIOverrideDeleg
             ConnectIQ.sharedInstance().unregister(forAllDeviceEvents: self)
             self.aparelhos = []
             self.salvarAparelhos()
+            // The list Capacitor still keeps must not bring the forgotten watch back.
+            self.urlTratada = (SceneDelegateProxy.shared.lastURL ?? ApplicationDelegateProxy.shared.lastURL)?.absoluteString
             call.resolve(self.resumo())
         }
     }
@@ -70,9 +81,12 @@ public class RelogioGarminPlugin: CAPPlugin, CAPBridgedPlugin, IQUIOverrideDeleg
     /// registration when the watch reconnects or the app comes back from the background) and returns the state.
     @objc func atualizar(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            ConnectIQ.sharedInstance().unregister(forAllAppMessages: self)
-            ConnectIQ.sharedInstance().unregister(forAllDeviceEvents: self)
-            self.registrarTodos()
+            // A device list that came back from Garmin Connect but was not read yet is read first.
+            if !self.tratarURLGuardada() {
+                ConnectIQ.sharedInstance().unregister(forAllAppMessages: self)
+                ConnectIQ.sharedInstance().unregister(forAllDeviceEvents: self)
+                self.registrarTodos()
+            }
             call.resolve(self.resumo())
         }
     }
@@ -112,17 +126,35 @@ public class RelogioGarminPlugin: CAPPlugin, CAPBridgedPlugin, IQUIOverrideDeleg
     // MARK: - Volta do Garmin Connect com a lista de relógios
 
     @objc private func abriuURL(_ notificacao: Notification) {
-        guard let dados = notificacao.object as? [String: Any], let url = dados["url"] as? URL,
-              url.scheme?.lowercased() == Self.urlScheme else { return }
-        DispatchQueue.main.async {
-            guard let lista = ConnectIQ.sharedInstance().parseDeviceSelectionResponse(from: url) as? [IQDevice] else { return }
+        guard let dados = notificacao.object as? [String: Any], let url = dados["url"] as? URL else { return }
+        // Always handled: choosing the same watch again returns the same URL.
+        DispatchQueue.main.async { self.tratarURL(url, repetida: true) }
+    }
+
+    /// Reads the URL Capacitor kept (SceneDelegateProxy / ApplicationDelegateProxy lastURL) when it is a
+    /// device list from Garmin Connect not handled yet. Returns true when it handled one.
+    @discardableResult
+    private func tratarURLGuardada() -> Bool {
+        let url = SceneDelegateProxy.shared.lastURL ?? ApplicationDelegateProxy.shared.lastURL
+        guard let url = url, url.absoluteString != urlTratada else { return false }
+        return tratarURL(url)
+    }
+
+    @discardableResult
+    private func tratarURL(_ url: URL, repetida: Bool = false) -> Bool {
+        guard url.scheme?.lowercased() == Self.urlScheme, repetida || url.absoluteString != urlTratada else { return false }
+        urlTratada = url.absoluteString
+        let lista = (ConnectIQ.sharedInstance().parseDeviceSelectionResponse(from: url) as? [IQDevice]) ?? []
+        UserDefaults.standard.set(["em": Date().timeIntervalSince1970 * 1000, "qtd": lista.count], forKey: Self.chaveUltimaURL)
+        if !lista.isEmpty {
             ConnectIQ.sharedInstance().unregister(forAllAppMessages: self)
             ConnectIQ.sharedInstance().unregister(forAllDeviceEvents: self)
-            self.aparelhos = lista
-            self.salvarAparelhos()
-            self.registrarTodos()
-            self.notifyListeners("relogios", data: self.resumo(), retainUntilConsumed: true)
+            aparelhos = lista
+            salvarAparelhos()
+            registrarTodos()
         }
+        notifyListeners("relogios", data: resumo(), retainUntilConsumed: true)
+        return true
     }
 
     // MARK: - Delegates do Connect IQ
@@ -171,7 +203,12 @@ public class RelogioGarminPlugin: CAPPlugin, CAPBridgedPlugin, IQUIOverrideDeleg
             ["id": a.uuid.uuidString, "nome": a.friendlyName ?? "", "modelo": a.modelName ?? "",
              "status": Self.textoStatus(ConnectIQ.sharedInstance().getDeviceStatus(a))]
         }
-        return ["relogios": lista, "precisaGarminConnect": precisaGarminConnect]
+        var r: JSObject = ["relogios": lista, "precisaGarminConnect": precisaGarminConnect]
+        if let u = UserDefaults.standard.dictionary(forKey: Self.chaveUltimaURL),
+           let em = u["em"] as? Double, let qtd = u["qtd"] as? Int {
+            r["ultimaURL"] = ["em": em, "qtd": qtd]
+        }
+        return r
     }
 
     private static func textoStatus(_ s: IQDeviceStatus) -> String {

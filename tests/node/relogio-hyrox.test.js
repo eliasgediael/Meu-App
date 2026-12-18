@@ -5,7 +5,7 @@ const { carregarApp, espera, ok, semErro } = require('../harness/carregar.js');
 const Contrato = require('../../src/relogio/garmin-contrato.js');
 
 const enviados = [];
-let aoReceber = null, reregistros = 0;
+let aoReceber = null, aoMudarRelogios = null, reregistros = 0;
 const ponte = {
   isNative: () => true,
   relogio: {
@@ -14,7 +14,7 @@ const ponte = {
     estado: async () => ({ relogios: [{ id: 'x', nome: 'Relógio', modelo: 'Forerunner® 55', status: 'conectado' }] }),
     escolher: async () => ({}),
     enviar: async (m, app) => { enviados.push({ ...JSON.parse(JSON.stringify(m)), _app: app || 'forza' }); return { enviados: 1, resultados: [] }; },
-    ouvir: (cb) => { aoReceber = cb; },
+    ouvir: (cb, cb2) => { aoReceber = cb; aoMudarRelogios = cb2; },
     atualizar: async () => { reregistros++; return { relogios: [{ id: 'x', nome: 'Relógio', modelo: 'Forerunner® 55', status: 'conectado' }] }; },
   },
 };
@@ -91,6 +91,27 @@ const resultado = {
   await T.relogioAtualizarAgora();
   rel = T.renderSaudeRelogioV2();
   ok(reregistros === 1 && rel.includes('Verificado às'), 'Atualizar registra o relógio de novo e mostra a hora');
+
+  // Desconectar e escolher de novo: a tela Relógio Garmin se refaz quando o Garmin Connect devolve a lista.
+  const renderOriginal = globalThis.render;
+  let renders = 0;
+  globalThis.render = () => { renders++; };
+  S.tab = 'saudeRelogio'; S.modalOpen = false;
+  aoMudarRelogios({ relogios: [] });
+  await espera(1700);
+  ok(/Escolher relógio/.test(T.renderSaudeRelogioV2()), 'sem relógio: tela mostra Escolher relógio');
+  renders = 0;
+  aoMudarRelogios({ relogios: [{ id: 'x', nome: 'Forerunner 55', modelo: 'Forerunner® 55', status: 'conectado' }], ultimaURL: { em: Date.now(), qtd: 1 } });
+  await espera(1700);
+  let tela2 = T.renderSaudeRelogioV2();
+  ok(renders > 0 && /Forerunner 55 · conectado/.test(tela2) && /btnRelogioAtualizar/.test(tela2), 'relógio escolhido: a tela se refaz sozinha');
+  ok(/Garmin Connect respondeu em .* com 1 relógio/.test(tela2), 'linha de diagnóstico do Garmin Connect');
+  renders = 0;
+  aoMudarRelogios({ relogios: [{ id: 'x', nome: 'Forerunner 55', modelo: 'Forerunner® 55', status: 'conectado' }], ultimaURL: { em: Date.now(), qtd: 0 } });
+  await espera(100);
+  ok(renders > 0 && /com 0 relógios/.test(T.renderSaudeRelogioV2()), 'mesma lista com diagnóstico novo também redesenha');
+  globalThis.render = renderOriginal;
+  S.tab = 'progresso';
 
   // Mensagem do app HYROX que não é treino HYROX: ignorada, sem ack.
   enviados.length = 0;

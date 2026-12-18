@@ -6610,13 +6610,17 @@ function relogioIniciar(){
     // verdade, agrupa as mudanças em 1,5 s e não força reenvio mais de uma vez por minuto.
     const antes = JSON.stringify((_relogioEstado && _relogioEstado.relogios) || []);
     _relogioEstado = est;
-    if(JSON.stringify((est && est.relogios) || []) === antes) return;
+    if(JSON.stringify((est && est.relogios) || []) === antes){
+      // Same list, new diagnostic (e.g. Garmin Connect returned no watch): the Relógio Garmin screen shows it.
+      if(state.tab==='saudeRelogio' && !state.modalOpen) render();
+      return;
+    }
     relogioAtualizarModelo(est);
     clearTimeout(_relogioEstadoTimer);
     _relogioEstadoTimer = setTimeout(()=>{
       const conectado = est && (est.relogios||[]).some(r=>r.status==='conectado');
       if(conectado && Date.now() - _relogioUltimoForcado > 60000){ _relogioUltimoForcado = Date.now(); relogioEnviarTreinos({ forcar:true }); }
-      if(document.getElementById('relogioGarminCard') && !state.modalOpen) render();
+      if((document.getElementById('relogioGarminCard') || state.tab==='saudeRelogio') && !state.modalOpen) render();
     }, 1500);
   });
   R.estado().then(est=>{ _relogioEstado = est; relogioAtualizarModelo(est); });
@@ -17523,6 +17527,9 @@ function renderSaudeRelogioV2(){
       ${status}
       ${topo}
       <div class="mrt-sub" style="margin:8px 0 0;text-align:center;">${_relogioVerificadoEm ? 'Verificado às ' + hora(_relogioVerificadoEm) + '. ' : ''}${dica}</div>
+      <div class="mrt-sub" style="margin:8px 0 0;text-align:center;font-size:12px;">${est.ultimaURL && est.ultimaURL.em
+        ? 'Garmin Connect respondeu em ' + new Date(est.ultimaURL.em).toLocaleString('pt-BR',{ day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }) + ' com ' + est.ultimaURL.qtd + ' relógio' + (est.ultimaURL.qtd===1 ? '' : 's')
+        : 'Garmin Connect ainda não respondeu a este app'}</div>
     </div>
     <div class="ds-label">Recebidos do relógio</div>
     ${recebidos.length ? `<div class="ds-list fr-rellist">${recebidos.map(cartao).join('')}</div>`
@@ -20213,7 +20220,12 @@ document.addEventListener('click', (e)=>{
   window.addEventListener('pagehide', ()=>sessaoMarcar(false));
   document.addEventListener('visibilitychange', ()=>{
     sessaoMarcar(document.visibilityState==='visible');
-    if(document.visibilityState==='visible'){ relogioEnviarTreinos(); relogioReregistrar().then(()=>{ if(state.tab==='saudeRelogio' && !state.modalOpen) render(); }).catch(()=>{}); }
+    if(document.visibilityState==='visible'){
+      relogioEnviarTreinos();
+      // Twice: coming back from Garmin Connect, the device list may be handled a moment after the app is visible.
+      const reler = ()=>relogioReregistrar().then(()=>{ if(state.tab==='saudeRelogio' && !state.modalOpen) render(); }).catch(()=>{});
+      reler(); setTimeout(reler, 2500);
+    }
   });
   window.addEventListener('online', ()=>{
     cloudDownUntil = 0;
