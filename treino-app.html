@@ -6590,6 +6590,11 @@ async function relogioAtualizarAgora(){
   _relogioVerificando = true; render();
   let est = null;
   try{ est = await relogioReregistrar(); }catch(e){}
+  // Not shown as connected yet: the watch status can take a moment to arrive, so read it again before saying "fora de alcance".
+  for(let i=0; i<3 && !((est && est.relogios) || []).some(r=>r.status==='conectado'); i++){
+    await new Promise(ok=>setTimeout(ok, 1000));
+    try{ const e2 = await relogioApi().estado(); if(e2 && Array.isArray(e2.relogios)){ est = e2; _relogioEstado = e2; } }catch(e){}
+  }
   _relogioVerificando = false; _relogioVerificadoEm = Date.now();
   render();
   const lista = (est && est.relogios) || [];

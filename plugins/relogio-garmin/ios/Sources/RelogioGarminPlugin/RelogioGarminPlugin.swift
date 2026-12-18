@@ -82,10 +82,11 @@ public class RelogioGarminPlugin: CAPPlugin, CAPBridgedPlugin, IQUIOverrideDeleg
     @objc func atualizar(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
             // A device list that came back from Garmin Connect but was not read yet is read first.
+            // Device events are NOT unregistered here: the SDK only tracks the status of registered devices,
+            // so unregistering made a connected watch show as "fora de alcance" until the next BLE event.
             if !self.tratarURLGuardada() {
                 ConnectIQ.sharedInstance().unregister(forAllAppMessages: self)
-                ConnectIQ.sharedInstance().unregister(forAllDeviceEvents: self)
-                self.registrarTodos()
+                for aparelho in self.aparelhos { self.registrarMensagens(aparelho) }
             }
             call.resolve(self.resumo())
         }
