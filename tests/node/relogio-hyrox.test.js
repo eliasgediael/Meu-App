@@ -48,8 +48,8 @@ const resultado = {
 
   // Dentro do app.
   const T = await carregarApp(['state', 'atividadesLivres', 'listarAtividades', 'listarAtividadesTela', 'nomeAtividadeLivre', 'excluirAtividadeLivre',
-    'renderSaudeRelogioV2', 'relogioAtualizarAgora', 'frHistoricoAtividades'],
-    { antes: () => { globalThis.NativeBridge = ponte; if (globalThis.window) globalThis.window.NativeBridge = ponte; } });
+    'renderSaudeRelogioV2', 'relogioAtualizarAgora', 'frHistoricoAtividades', 'relogioRecuperarHyrox'],
+    { antes: () => { globalThis.localStorage && globalThis.localStorage.setItem('hyroxRecuperados_2026_12_18', '1'); globalThis.NativeBridge = ponte; if (globalThis.window) globalThis.window.NativeBridge = ponte; } });
   const S = T.state;
   ok(typeof aoReceber === 'function', 'app ouve o relógio');
   S.equipamentos.tenis = [{ id: 't1', nome: 'Tênis', km: 100, ativo: true }];
@@ -123,6 +123,19 @@ const resultado = {
   // Excluir uma corrida do HYROX devolve os km do tênis.
   await T.excluirAtividadeLivre(c1.id);
   ok(S.equipamentos.tenis[0].km === 101 && T.atividadesLivres().filter(a => a.hyrox).length === 3, 'excluir trecho devolve km do tênis');
+
+  // One-time recovery of the HYROX workouts read from the watch's .FIT files (10/12 to 17/12/2026).
+  localStorage.removeItem('hyroxRecuperados_2026_12_18');
+  const antesRec = T.atividadesLivres().filter(a => a.hyrox).length;
+  await T.relogioRecuperarHyrox();
+  const grupos = new Set(T.atividadesLivres().filter(a => a.hyrox).map(a => a.hyrox.id));
+  ok(T.atividadesLivres().filter(a => a.hyrox).length === antesRec + 17 && grupos.size === 6, 'recupera 5 treinos HYROX (17 trechos)');
+  ok(localStorage.getItem('hyroxRecuperados_2026_12_18') === '1', 'recuperação marcada como feita');
+  const t17 = T.atividadesLivres().filter(a => a.hyrox && a.hyrox.id === 'hyrox_garmin_hyrox_1797548921');
+  ok(t17.length === 5 && t17.some(a => a.titulo === 'Corrida 2' && a.distKm === 1.088), 'treino de 17/12 com 5 trechos');
+  localStorage.removeItem('hyroxRecuperados_2026_12_18');
+  await T.relogioRecuperarHyrox();
+  ok(T.atividadesLivres().filter(a => a.hyrox).length === antesRec + 17, 'rodar de novo não duplica');
 
   semErro();
   process.exit();

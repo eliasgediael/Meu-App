@@ -6629,6 +6629,25 @@ function relogioIniciar(){
     }, 1500);
   });
   R.estado().then(est=>{ _relogioEstado = est; relogioAtualizarModelo(est); });
+  _relogioFila = _relogioFila.then(relogioRecuperarHyrox).catch(e=>console.warn('[relogio]', e));
+}
+// One-time recovery of the HYROX workouts that never reached the phone (10/12 to 17/12/2026), read from the
+// watch's .FIT files: one segment per file, in the order recorded. Runs once per device; a workout already
+// here (same segment ids) is skipped, and one deleted later is not brought back.
+const HYROX_RECUPERADOS = [{"kind":"hyrox","resultId":"hyrox_1796944065","startedAt":1796944065,"segments":[["r",136,347,142],["c",205,0,162],["r",453,1139,171],["c",46,0,70],["r",438,1299,170],["r",397,1197,184]]},{"kind":"hyrox","resultId":"hyrox_1797281009","startedAt":1797281009,"segments":[["c",1936,0,116],["r",58,136,155]]},{"kind":"hyrox","resultId":"hyrox_1797291388","startedAt":1797291388,"segments":[["c",266,0,139],["r",1177,3240,178],["c",220,0,158]]},{"kind":"hyrox","resultId":"hyrox_1797462083","startedAt":1797462083,"segments":[["c",3928,0,141]]},{"kind":"hyrox","resultId":"hyrox_1797548921","startedAt":1797548921,"segments":[["c",1577,0,136],["r",323,1026,173],["c",327,0,174],["r",543,1088,173],["c",155,0,157]]}];
+async function relogioRecuperarHyrox(){
+  const chave = 'hyroxRecuperados_2026_12_18';
+  if(localStorage.getItem(chave) || !relogioApi()) return;
+  if(_primeiroInit) await _primeiroInit;
+  if(state.viewingClient) return;
+  let n = 0;
+  for(const r of HYROX_RECUPERADOS){
+    const reg = relogioApi().registroHyroxDoResultado(r);
+    const novo = reg && !reg.trechos.every(t=>atividadesLivres().some(a=>a.id==='hyrox:'+reg.hyroxId+':'+t.ordem));
+    if(await relogioImportarHyrox(r) && novo) n++;
+  }
+  localStorage.setItem(chave, '1');
+  if(n) showToast(n+' treinos HYROX recuperados do relógio');
 }
 // O campo "Relógio" de Equipamentos acompanha o relógio escolhido no Garmin Connect (continua editável).
 async function relogioAtualizarModelo(est){
